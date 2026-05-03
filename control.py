@@ -13,7 +13,7 @@ class FourierModeActuator(eqx.Module):
     # Static hyperparameters
     # -------------------------
     dim: int = eqx.field(static=True)
-    boxsize: jax.Array = eqx.field(static=True)
+    boxsize: jax.Array #= eqx.field(static=True)
     N_mesh: Tuple[int, ...] = eqx.field(static=True)
 
     n_modes_space: int = eqx.field(static=True)
@@ -22,18 +22,19 @@ class FourierModeActuator(eqx.Module):
     zero: bool = eqx.field(static=True)
     closed_loop: bool = eqx.field(static=True)
     trajectory: int = eqx.field(static=True)
+    u_max: float = eqx.field(static=True)
 
     # -------------------------
     # Precomputed index helpers
     # -------------------------
-    idx: jax.Array = eqx.field(static=True)       # (n_out_modes, dim) int32
-    idx_conj: jax.Array = eqx.field(static=True)  # (n_out_modes, dim) int32
-    has_conj_partner: jax.Array = eqx.field(static=True)  # (n_out_modes,) bool
+    idx: jax.Array #= eqx.field(static=True)       # (n_out_modes, dim) int32
+    idx_conj: jax.Array #= eqx.field(static=True)  # (n_out_modes, dim) int32
+    has_conj_partner: jax.Array #= eqx.field(static=True)  # (n_out_modes,) bool
 
     # -------------------------
     # Learnable / leaf params
     # -------------------------
-    params: jax.Array
+    _params: jax.Array
 
     def __init__(
             self,
@@ -45,6 +46,7 @@ class FourierModeActuator(eqx.Module):
             closed_loop=False,
             n_modes_space=4,
             trajectory=0,
+            u_max=0.5,
             *,
             key,
         ):
@@ -93,15 +95,23 @@ class FourierModeActuator(eqx.Module):
         # -------------------------
         # Parameters
         # -------------------------
+        self.u_max = u_max
         out_size = 2 * int(self.idx.shape[0])
         if self.include_dc:
             out_size += 1
         self.trajectory = trajectory
         if self.trajectory > 1:
-            self.params = jnp.zeros((self.trajectory,out_size,self.dim), dtype=jnp.float64)
+            self._params = jnp.zeros((self.trajectory,out_size,self.dim), dtype=jnp.float64)
         else:
-            self.params = jnp.zeros((out_size,self.dim), dtype=jnp.float64)
+            self._params = jnp.zeros((out_size,self.dim), dtype=jnp.float64)
+    
+    def clamp_params(self,params):
+        return self.u_max * jax.nn.tanh(params / self.u_max)
 
+    @property
+    def params(self):
+        return self.clamp_params(self._params)
+        
     def _scatter_modes_with_symmetry(self, idx: jax.Array, vals: jax.Array) -> jax.Array:
         """
         Scatter complex vals into spec at idx AND enforce Hermitian symmetry (for real irfftn format).
@@ -141,6 +151,8 @@ class FourierModeActuator(eqx.Module):
 
         if self.include_dc:
             modes = modes[1:,:]
+        
+        modes = self.clamp_params(modes)
 
         n_modes = self.idx.shape[0]
         u_re = modes[:n_modes,:]

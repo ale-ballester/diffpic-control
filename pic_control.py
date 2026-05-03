@@ -1,4 +1,5 @@
 import jax
+import ott
 import math
 import jax.numpy as jnp
 import equinox as eqx
@@ -364,9 +365,14 @@ class PICSimulation(eqx.Module):
             )
         return new_obj
     
-    @eqx.filter_jit
-    def run_simulation_opt(self, y0, control_traj, running_loss):
+    #@eqx.filter_jit
+    def run_simulation_opt(self, y0, control_traj, running_loss, terminal_loss):
         E_control_traj = control_traj
+
+        pos0, vel0, acc0 = y0
+
+        dist0 = jnp.concatenate((pos0[:100],vel0[:100]),axis=-1)
+        #jax.debug.print("Dist0 shape: {s}", s=dist0.shape)
 
         def running_loss(y, control_n):
             pos, vel, acc = y
@@ -374,14 +380,31 @@ class PICSimulation(eqx.Module):
             E_grid, rho_k = self.poisson_solver(moments[...,0])
             energy = jnp.mean(E_grid**2)
             energy_control = jnp.mean(control_n**2)
-            return energy + 0.1 * energy_control
+            return energy #+ 0.2 * energy_control
+        
+        def terminal_loss(y):
+            pos, vel, acc = y
+            #dist = jnp.concatenate((pos[:100],vel[:100]),axis=-1)
+            #wd = ott.tools.unreg.wassdis_p(dist,dist0)
+            moments = self.cic_deposition(pos, vel)
+            E_grid, rho_k = self.poisson_solver(moments[...,0])
+            energy = jnp.mean(E_grid**2)
+            return energy
 
-        def step_fn(y, n):
+        def step_fn(n,y_loss):
+            y, loss = y_loss
             y_next = self.step(y, n, control=None, control_state=E_control_traj[n])
             #print(f"y_next with n={n}: ", y_next)
-            loss = running_loss(y_next, control_traj[n])
-            return y_next, loss
+            loss = loss + running_loss(y_next, control_traj[n])
+            return (y_next,loss)
 
-        _, losses = jax.lax.scan(step_fn, y0, xs=jnp.arange(len(self.ts)), length=self.n_steps)
+        y1_loss = jax.lax.fori_loop(0, self.n_steps, step_fn, (y0,0.0))
 
-        return losses.mean()
+        y1, loss = y1_loss
+        loss = loss / self.n_steps
+        #jax.debug.print("Running loss: {l}", l=losses)
+        terminal_loss_val = terminal_loss(y1)
+        #jax.debug.print("Terminal loss: {l}", l=terminal_loss_val)
+        loss = loss + terminal_loss_val
+
+        return loss
