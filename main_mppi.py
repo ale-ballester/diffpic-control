@@ -26,10 +26,21 @@ ap.add_argument("--horizon-time", type=float, default=5.0)
 ap.add_argument("--n-samples", type=int, default=2048)
 ap.add_argument("--n-iter", type=int, default=2)
 ap.add_argument("--n-apply", type=int, default=1)
-ap.add_argument("--sigma", type=float, default=0.15)
+ap.add_argument("--sigma", type=float, default=0.15, help="exploration std (actuator units)")
+ap.add_argument("--sigma-small", type=float, default=None, help="std of the fine sample population")
+ap.add_argument("--sigma-kappa", type=float, default=None,
+                help="state-dependent exploration: sigma = clip(kappa * mode-field amplitude, "
+                     "--sigma-min, --sigma-max); overrides --sigma")
+ap.add_argument("--sigma-min", type=float, default=0.01)
+ap.add_argument("--sigma-max", type=float, default=0.3)
+ap.add_argument("--small-frac", type=float, default=0.5, help="fraction of samples using --sigma-small")
 ap.add_argument("--gamma", type=float, default=2.0)
 ap.add_argument("--ess-frac", type=float, default=0.1)
-ap.add_argument("--u-max", type=float, default=0.5)
+ap.add_argument("--u-max", type=float, default=0.5, help="max |coefficient| per mode")
+ap.add_argument("--actuator-norm", default="amplitude", choices=["amplitude", "ortho"],
+                help="amplitude: u_max is the physical field amplitude per mode component")
+ap.add_argument("--planner-particles", type=int, default=20000,
+                help="particles in the planning model (0 = same as plant)")
 ap.add_argument("--n-modes", type=int, default=4, help="actuated modes 1..n")
 ap.add_argument("--cost-modes", default="1,2,3,4")
 ap.add_argument("--control-weight", type=float, default=0.05)
@@ -54,9 +65,9 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 from sim_config import ConfigSet
-from pic_control import PICSimulation
+from pic_control import PICSimulation, ParticleSubsample
 from control import FourierModeActuator
-from costs import ModeEnergyCost
+from costs import ModeEnergyCost, FieldAmplitudeSigma
 from mppi_optimizer import MPPI
 from linear_theory import unstable_modes
 import plotting
@@ -88,22 +99,31 @@ def main():
     n_replans = n_total // args.n_apply
     n_total = n_replans * args.n_apply
     sim = PICSimulation(p.dim, p.boxsize, p.N_particles, p.N_mesh, p.n0, p.vb, p.vth, dt,
-                        args.horizon_time)
+                        args.horizon_time)                    # plant
+    n_plan = args.planner_particles or p.N_particles
+    planner = PICSimulation(p.dim, p.boxsize, n_plan, p.N_mesh, p.n0, p.vb, p.vth, dt,
+                            args.horizon_time)
+    observe = ParticleSubsample(planner, p.N_particles) if n_plan != p.N_particles else None
+    print(f"plant particles {p.N_particles}, planner particles {n_plan}", flush=True)
 
     theory = unstable_modes(p.boxsize[0], p.n0, p.vb, p.vth) if p.dim == 1 else []
     for m, k, g, wr in theory:
         print(f"linear theory: m={m} k={k:.3f} gamma={g:.4f} omega_r={wr:.3f}", flush=True)
 
     cost_modes = [int(m) for m in args.cost_modes.split(",")]
-    cost = ModeEnergyCost(sim, cost_modes, control_weight=args.control_weight,
+    cost = ModeEnergyCost(planner, cost_modes, control_weight=args.control_weight,
                           terminal_weight=args.terminal_weight)
     control = FourierModeActuator(p.dim, p.N_mesh, p.boxsize, n_modes_space=args.n_modes,
-                                  trajectory=horizon, u_max=args.u_max)
+                                  trajectory=horizon, u_max=args.u_max, norm=args.actuator_norm)
+    sigma_fn = None
+    if args.sigma_kappa is not None:
+        sigma_fn = FieldAmplitudeSigma(cost, args.sigma_kappa, args.sigma_min, args.sigma_max)
     mppi = MPPI(horizon=horizon, n_samples=args.n_samples, n_iter=args.n_iter, n_apply=args.n_apply,
-                running_cost=cost.running, terminal_cost=cost.terminal, sigma=args.sigma,
+                running_cost=cost.running, terminal_cost=cost.terminal,
+                sigma=1.0 if sigma_fn is not None else args.sigma, sigma_fn=sigma_fn,
                 gamma=args.gamma, ess_frac=args.ess_frac, sample_batch_size=args.sample_batch_size,
-                mesh=mesh)
-    cfg = dict(vars(args), horizon=horizon, n_total=n_total, n_replans=n_replans,
+                mesh=mesh, sigma_small=args.sigma_small, small_frac=args.small_frac)
+    cfg = dict(vars(args), horizon=horizon, planner_particles_used=n_plan, n_total=n_total, n_replans=n_replans,
                dtype=str(jnp.result_type(float)), devices=[str(d) for d in devices],
                theory=[dict(m=m, k=k, gamma=g) for m, k, g, _ in theory])
     with open(os.path.join(args.out, "config.json"), "w") as f:
@@ -119,8 +139,9 @@ def main():
                  **{f"info_{k}": v for k, v in info.items()})
 
     t0 = time.perf_counter()
-    res = mppi.run(sim, control, x0s, n_replans, key=jax.random.key(0), chunk=args.chunk,
-                   record_fn=record_posvel, callback=checkpoint, warmup_plans=args.warmup_plans)
+    res = mppi.run(planner, control, x0s, n_replans, key=jax.random.key(0), chunk=args.chunk,
+                   record_fn=record_posvel, callback=checkpoint, warmup_plans=args.warmup_plans,
+                   plant=sim, observe=observe)
     t_mpc = time.perf_counter() - t0
     print(f"MPC wall time {t_mpc:.1f}s ({t_mpc / n_replans:.3f}s per replan)", flush=True)
 
@@ -194,7 +215,10 @@ def main():
     plt.close(fig)
 
     tr = np.arange(n_replans) * args.n_apply * dt
-    fig, ax = plt.subplots(3, 1, figsize=(8, 7), sharex=True)
+    fig, ax = plt.subplots(4, 1, figsize=(8, 9), sharex=True)
+    ax[3].semilogy(tr, info["sigma_scale"] * (1.0 if args.sigma_kappa is not None else args.sigma),
+                   color=ENTITY["MPPI"])
+    ax[3].set_ylabel(r"exploration $\sigma$"), ax[3].set_xlabel(r"t ($\omega_p^{-1}$)")
     ax[0].plot(tr, info["ess"] / args.n_samples, color=ENTITY["MPPI"])
     ax[0].axhline(args.ess_frac, ls="--", lw=1, color=INK2)
     ax[0].set_ylabel("ESS / N"), ax[0].set_ylim(0, max(0.3, 1.5 * args.ess_frac))

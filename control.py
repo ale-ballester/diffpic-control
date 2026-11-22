@@ -1,5 +1,6 @@
 import json
 import itertools
+import math
 import jax
 import jax.numpy as jnp
 import jax.nn as jnn
@@ -40,7 +41,12 @@ class FourierModeActuator(eqx.Module):
     Hermitian symmetry enforced), one independent spectrum per field component.
 
     Raw parameters (per time step): (out_size, dim) with out_size = 2*n_modes [+1 if DC]
-    ordered as [DC?, Re(modes), Im(modes)]. Each coefficient is box-constrained to
+    ordered as [DC?, Re(modes), Im(modes)].
+    norm="ortho":     field = irfftn(spec, norm="ortho"); a coefficient c gives a real-space
+                      amplitude 2|c|/sqrt(prod(N_mesh)) (mesh dependent; original behaviour).
+    norm="amplitude": coefficients are physical field amplitudes: (a, b) for mode k gives
+                      a cos(k.x) - b sin(k.x); a DC coefficient d gives the constant d.
+    Each coefficient is box-constrained to
     [-u_max, u_max] by ``project`` (idempotent), which MPPI applies to its samples;
     ``__call__`` applies it again, which is a no-op on feasible parameters.
     """
@@ -58,6 +64,7 @@ class FourierModeActuator(eqx.Module):
     closed_loop: bool = eqx.field(static=True)
     trajectory: int = eqx.field(static=True)
     u_max: float = eqx.field(static=True)
+    norm: str = eqx.field(static=True)
 
     # -------------------------
     # Precomputed index helpers
@@ -82,9 +89,13 @@ class FourierModeActuator(eqx.Module):
             n_modes_space=4,
             trajectory=0,
             u_max=0.5,
+            norm="ortho",
             *,
             key=None,
         ):
+        if norm not in ("ortho", "amplitude"):
+            raise ValueError(f"unknown norm {norm}")
+        self.norm = norm
         self.dim = int(dim)
         self.N_mesh = tuple(int(x) for x in N_mesh)
         self.boxsize = jnp.asarray(boxsize)
@@ -162,10 +173,16 @@ class FourierModeActuator(eqx.Module):
         modes_complex = jax.lax.complex(modes[:n_modes], modes[n_modes:])  # (n_modes, dim)
         spec = jax.vmap(self._scatter_modes_with_symmetry, in_axes=(None, -1), out_axes=-1)(
             self.idx, modes_complex)
+        axes = tuple(range(self.dim))
+        if self.norm == "ortho":
+            if self.include_dc:
+                spec = spec.at[(0,) * self.dim].set(dc.astype(spec.dtype))
+            return jnp.fft.irfftn(spec, s=self.N_mesh, axes=axes, norm="ortho")
+        Ng = math.prod(self.N_mesh)          # backward irfft: X_k -> (2/Ng) Re(X_k e^{ikx})
+        spec = spec * (Ng / 2.0)
         if self.include_dc:
-            spec = spec.at[(0,) * self.dim].set(dc.astype(spec.dtype))
-
-        return jnp.fft.irfftn(spec, s=self.N_mesh, axes=tuple(range(self.dim)), norm="ortho")
+            spec = spec.at[(0,) * self.dim].set((dc * Ng).astype(spec.dtype))
+        return jnp.fft.irfftn(spec, s=self.N_mesh, axes=axes, norm="backward")
 
     # -----------------------
     # Save / Load
@@ -182,6 +199,7 @@ class FourierModeActuator(eqx.Module):
                 "include_dc": bool(self.include_dc),
                 "trajectory": int(self.trajectory),
                 "u_max": float(self.u_max),
+                "norm": self.norm,
             }
             f.write((json.dumps(hyperparams) + "\n").encode())
             eqx.tree_serialise_leaves(f, self)
@@ -200,6 +218,7 @@ class FourierModeActuator(eqx.Module):
                 n_modes_space=hyperparams.get("n_modes_space", 4),
                 trajectory=hyperparams.get("trajectory", 0),
                 u_max=hyperparams.get("u_max", 0.5),
+                norm=hyperparams.get("norm", "ortho"),
             )
             return eqx.tree_deserialise_leaves(f, model)
 

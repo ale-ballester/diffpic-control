@@ -46,9 +46,45 @@ CASES = {
                           ess_frac=0.1, n_samples=1024, n_iter=3, warmup_plans=5, cost=dict()),
     "swingup":   dict(theta0=np.pi, T=10.0, u_max=3.0, horizon=50, sigma=3.0, gamma=3.0,
                       ess_frac=0.1, n_samples=1024, n_iter=3, warmup_plans=5, cost=dict(ENERGY)),
+    # track: terminal weight 1 (a heavy terminal cost evaluated against the *future* reference
+    # makes the plan leave the target as soon as the horizon end crosses a switch), two-scale
+    # noise (fine regulation at the targets) and a small omega penalty (pumping needs large
+    # |omega|). See the track_* / swingup_* variants for the individual effects.
     "track":     dict(theta0=np.pi, T=40.0, u_max=3.0, horizon=50, sigma=3.0, gamma=3.0,
                       ess_frac=0.1, n_samples=1024, n_iter=3, warmup_plans=5,
-                      cost=dict(ENERGY, ref_a=0.0, ref_b=np.pi, ref_period=20.0)),
+                      sigma_small=0.3, small_frac=0.5,
+                      cost=dict(ENERGY, ref_a=0.0, ref_b=np.pi, ref_period=20.0, w_terminal=1.0,
+                                w_omega=0.01)),
+    "track_orig": dict(theta0=np.pi, T=40.0, u_max=3.0, horizon=50, sigma=3.0, gamma=3.0,
+                       ess_frac=0.1, n_samples=1024, n_iter=3, warmup_plans=5,
+                       cost=dict(ENERGY, ref_a=0.0, ref_b=np.pi, ref_period=20.0)),
+    # track variants (diagnosing the track case): terminal weight / two-scale noise
+    "track_term1": dict(theta0=np.pi, T=40.0, u_max=3.0, horizon=50, sigma=3.0, gamma=3.0,
+                        ess_frac=0.1, n_samples=1024, n_iter=3, warmup_plans=5,
+                        cost=dict(ENERGY, ref_a=0.0, ref_b=np.pi, ref_period=20.0, w_terminal=1.0)),
+    "track_mix":   dict(theta0=np.pi, T=40.0, u_max=3.0, horizon=50, sigma=3.0, gamma=3.0,
+                        ess_frac=0.1, n_samples=1024, n_iter=3, warmup_plans=5,
+                        sigma_small=0.3, small_frac=0.5,
+                        cost=dict(ENERGY, ref_a=0.0, ref_b=np.pi, ref_period=20.0)),
+    "track_fix":   dict(theta0=np.pi, T=40.0, u_max=3.0, horizon=50, sigma=3.0, gamma=3.0,
+                        ess_frac=0.1, n_samples=1024, n_iter=3, warmup_plans=5,
+                        sigma_small=0.3, small_frac=0.5,
+                        cost=dict(ENERGY, ref_a=0.0, ref_b=np.pi, ref_period=20.0, w_terminal=1.0)),
+    # swing-up speed study: smaller omega penalty (pumping needs large |omega|), longer horizon
+    "swingup_w":  dict(theta0=np.pi, T=10.0, u_max=3.0, horizon=50, sigma=3.0, gamma=3.0,
+                       ess_frac=0.1, n_samples=1024, n_iter=3, warmup_plans=5,
+                       sigma_small=0.3, small_frac=0.5, cost=dict(ENERGY, w_omega=0.01)),
+    "swingup_wh": dict(theta0=np.pi, T=10.0, u_max=3.0, horizon=70, sigma=3.0, gamma=3.0,
+                       ess_frac=0.1, n_samples=1024, n_iter=3, warmup_plans=5,
+                       sigma_small=0.3, small_frac=0.5, cost=dict(ENERGY, w_omega=0.01)),
+    "track_wh":   dict(theta0=np.pi, T=40.0, u_max=3.0, horizon=70, sigma=3.0, gamma=3.0,
+                       ess_frac=0.1, n_samples=1024, n_iter=3, warmup_plans=5,
+                       sigma_small=0.3, small_frac=0.5,
+                       cost=dict(ENERGY, ref_a=0.0, ref_b=np.pi, ref_period=20.0, w_terminal=1.0, w_omega=0.01)),
+    "mismatch_w": dict(theta0=np.pi, T=20.0, u_max=3.0, horizon=50, sigma=3.0, gamma=3.0,
+                       ess_frac=0.1, n_samples=1024, n_iter=3, warmup_plans=5,
+                       sigma_small=0.3, small_frac=0.5, cost=dict(ENERGY, w_omega=0.01),
+                       plant=dict(m=1.2, L=1.1, b=0.15, dist_amp=0.5, dist_freq=1.7)),
     "mismatch":  dict(theta0=np.pi, T=20.0, u_max=3.0, horizon=50, sigma=3.0, gamma=3.0,
                       ess_frac=0.1, n_samples=1024, n_iter=3, warmup_plans=5, cost=dict(ENERGY),
                       plant=dict(m=1.2, L=1.1, b=0.15, dist_amp=0.5, dist_freq=1.7)),
@@ -66,7 +102,8 @@ def run_mppi(cfg, seed=0, **over):
     cost = PendulumCost(DT, **cfg["cost"])
     mppi = MPPI(horizon=cfg["horizon"], n_samples=cfg["n_samples"], n_iter=cfg["n_iter"],
                 running_cost=cost.running, terminal_cost=cost.terminal,
-                sigma=cfg["sigma"], gamma=cfg["gamma"], ess_frac=cfg["ess_frac"])
+                sigma=cfg["sigma"], gamma=cfg["gamma"], ess_frac=cfg["ess_frac"],
+                sigma_small=cfg.get("sigma_small"), small_frac=cfg.get("small_frac", 0.0))
     control = TrajectoryControl(cfg["horizon"], shape=(1,), u_max=cfg["u_max"])
     x0s = jnp.array([[cfg["theta0"], 0.0]])
     n_steps = int(round(cfg["T"] / DT))
@@ -80,6 +117,39 @@ def run_mppi(cfg, seed=0, **over):
                 applied=res["applied_params"], control=control, x0s=x0s)
 
 
+def energy_lqr_policy(sim, cost, K, u_max, catch=(0.4, 2.0), k_damp=2.0):
+    """
+    Classical hybrid baseline (Astrom-Furuta style), using the *planning* model:
+    - reference up: bang-bang energy pumping u = u_max sign(omega (E* - E)) (dE/dt = u omega),
+      switching to saturated LQR when |theta| < catch[0] and |omega| < catch[1];
+    - reference down: push off the top if balanced there, pump energy out the same way,
+      then viscous damping u = -k omega near the bottom.
+    """
+    I, mgL = sim.m * sim.L ** 2, sim.m * sim.g * sim.L
+    Kj = jnp.asarray(K)
+
+    def pol(x, n):
+        th, om = x[0], x[1]
+        ref = cost.ref((n + 1) * sim.dt)
+        up = jnp.cos(ref) > 0
+        E = 0.5 * I * om ** 2 + mgL * jnp.cos(th)
+        Estar = mgL * jnp.cos(ref)
+        # +1e-2 breaks the tie at rest (otherwise it can stay balanced at an equilibrium)
+        pump = u_max * jnp.sign((om + 1e-2) * (Estar - E))
+        thw = jnp.arctan2(jnp.sin(th), jnp.cos(th))
+        lqr = jnp.clip(-(Kj @ jnp.stack([thw, om]))[0], -u_max, u_max)
+        near_up = (jnp.abs(thw) < catch[0]) & (jnp.abs(om) < catch[1])
+        e_down = jnp.arctan2(jnp.sin(th - jnp.pi), jnp.cos(th - jnp.pi))
+        near_down = (jnp.abs(e_down) < 0.3) & (jnp.abs(om) < 1.0)
+        u_up = jnp.where(near_up, lqr, pump)
+        # reference down: push off the (unstable) top first, then pump energy out, then damp
+        push_off = (jnp.abs(thw) < catch[0]) & (jnp.abs(om) < catch[1])
+        u_dn = jnp.where(near_down, jnp.clip(-k_damp * om, -u_max, u_max),
+                         jnp.where(push_off, u_max * jnp.where(thw >= 0, 1.0, -1.0), pump))
+        return jnp.where(up, u_up, u_dn)
+    return pol
+
+
 def metrics(xs, us, cost, settle_tol=(0.15, 0.5)):
     n = np.arange(1, len(xs))
     stage = np.array(jax.vmap(cost.running, in_axes=(None, 0, 0, 0))(None, xs[1:], us[:, None], n))
@@ -91,6 +161,7 @@ def metrics(xs, us, cost, settle_tol=(0.15, 0.5)):
     settle = 0.0 if len(bad) == 0 else (t[bad[-1] + 1] if bad[-1] + 1 < len(t) else np.nan)
     return dict(J=float(stage.mean()), settle_time=float(settle),
                 mean_abs_err=float(np.abs(err).mean()), frac_on_target=float(ok.mean()),
+                frac_within_0p3rad=float((np.abs(err) < 0.3).mean()),
                 max_abs_u=float(np.abs(us).max())), stage
 
 
@@ -181,6 +252,13 @@ def run_cases(names, outroot, resroot):
             ml, st_l = metrics(xs_l, us_l, r["cost"])
             runs["LQR"] = (xs_l, us_l, st_l)
             summary[name]["LQR"] = ml
+        if name.startswith(("swingup", "track", "mismatch")):
+            K = lqr_gain(r["sim"], np.diag([1.0, 0.1]), np.array([[0.01]]))
+            pol = energy_lqr_policy(r["sim"], r["cost"], K, cfg["u_max"])
+            xs_e, us_e = simulate_policy(r["plant"], r["x0s"][0], pol, n_steps)
+            me, st_e = metrics(xs_e, us_e, r["cost"])
+            runs["Energy+LQR"] = (xs_e, us_e, st_e)
+            summary[name]["Energy+LQR"] = me
         xs_u, us_u = simulate_policy(r["plant"], r["x0s"][0], lambda x, n: jnp.zeros(()), n_steps)
         mu, st_u = metrics(xs_u, us_u, r["cost"])
         runs["Uncontrolled"] = (xs_u, us_u, st_u)

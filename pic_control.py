@@ -284,3 +284,28 @@ class PICSimulation(eqx.Module):
              mom[..., 0], mom[..., 1:1 + self.dim], mom[..., 1 + self.dim]),
             is_leaf=lambda x: x is None,
         )
+
+
+class ParticleSubsample(eqx.Module):
+    """
+    MPPI ``observe`` map for planning with fewer particles than the plant: the planner's
+    state is every ``stride``-th plant particle (positions, velocities and the plant's
+    accelerations, i.e. the true current force including the external field), with rho
+    re-deposited by the planner model so that its density normalisation is consistent.
+    With the beam-ordered initial condition (first half +vb, second half -vb), a stride
+    dividing N/2 keeps both beams equally represented.
+    """
+    planner: PICSimulation
+    stride: int = eqx.field(static=True)
+
+    def __init__(self, planner, plant_particles):
+        if plant_particles % planner.N_particles != 0:
+            raise ValueError("planner particle count must divide the plant particle count")
+        self.planner = planner
+        self.stride = plant_particles // planner.N_particles
+
+    def __call__(self, x):
+        pos, vel, acc, _ = x
+        s = self.stride
+        pos, vel, acc = pos[::s], vel[::s], acc[::s]
+        return (pos, vel, acc, self.planner.cic_deposition(pos)[..., 0])

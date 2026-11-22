@@ -135,9 +135,14 @@ def replicate(tree, mesh):
 # MPPI
 # ----------------------------------------------------------------------------------
 @eqx.filter_jit
-def _mpc_chunk_jit(me, sim, plant, control, xs, p, key, n0, n, record_fn):
+def _mpc_chunk_jit(me, sim, plant, control, xs, p, key, n0, n, record_fn, observe):
     # module-level so the compilation cache is shared across MPPI.run calls
-    return me.mpc_chunk(sim, plant, control, xs, p, key, n0, n, record_fn)
+    return me.mpc_chunk(sim, plant, control, xs, p, key, n0, n, record_fn, observe)
+
+
+@eqx.filter_jit
+def _observe_jit(observe, xs):
+    return jax.vmap(observe)(xs)
 
 
 @eqx.filter_jit
@@ -153,14 +158,18 @@ class MPPI(eqx.Module):
     sample_batch_size: Optional[int] = eqx.field(static=True)  # lax.map chunking (memory)
     mesh: Optional[Mesh] = eqx.field(static=True)  # shard samples over devices if given
     sigma: jax.Array                               # exploration std (scalar or per-param)
+    sigma_small: jax.Array                         # std of the "fine" sample population
+    n_small: int = eqx.field(static=True)          # number of samples drawn with sigma_small
     gamma: jax.Array                               # noise colour exponent (0 = white)
     ess_frac: jax.Array                            # target ESS / n_samples
     running_cost: Callable
     terminal_cost: Callable
+    sigma_fn: Optional[Callable]                   # state-dependent multiplier of sigma(s)
 
     def __init__(self, *, horizon, n_samples, running_cost, terminal_cost, sigma,
                  gamma=0.0, ess_frac=0.1, n_iter=1, n_apply=1,
-                 sample_batch_size=None, mesh=None):
+                 sample_batch_size=None, mesh=None, sigma_small=None, small_frac=0.0,
+                 sigma_fn=None):
         self.horizon = int(horizon)
         self.n_samples = int(n_samples)
         self.n_iter = int(n_iter)
@@ -173,10 +182,19 @@ class MPPI(eqx.Module):
             raise ValueError(f"n_samples={n_samples} must be divisible by #devices={mesh.size}")
         # Stored as arrays so that changing them does not trigger recompilation.
         self.sigma = jnp.asarray(sigma, dtype=jnp.result_type(float))
+        # Two-scale exploration: a fraction of the samples uses a smaller std (fine
+        # regulation near equilibria), the rest uses sigma (large moves). Valid because the
+        # update weights depend only on rollout costs, not on the sampling density.
+        self.sigma_small = jnp.asarray(sigma if sigma_small is None else sigma_small,
+                                       dtype=jnp.result_type(float))
+        self.n_small = 0 if sigma_small is None else int(round(small_frac * self.n_samples))
         self.gamma = jnp.asarray(gamma, dtype=jnp.result_type(float))
         self.ess_frac = jnp.asarray(ess_frac, dtype=jnp.result_type(float))
         self.running_cost = running_cost
         self.terminal_cost = terminal_cost
+        # Optional state-dependent exploration: at each replan both stds are multiplied by
+        # mean_i sigma_fn(x0_i) (e.g. proportional to the current field amplitude).
+        self.sigma_fn = sigma_fn
 
     # ---------------------------------------------------------------- rollouts
     def rollout_cost(self, sim, control, x0, params, n0):
@@ -216,41 +234,57 @@ class MPPI(eqx.Module):
         return f(dyn, samples, n0)
 
     # ---------------------------------------------------------------- planning
-    def mppi_iter(self, sim, control, x0s, params, key, n0):
-        """One MPPI update of the (feasible) parameter trajectory ``params``."""
+    def sample_noise(self, key, params, scale=1.0):
+        """(n_samples, horizon, *param_shape): the last n_small samples use sigma_small."""
         eps = colored_noise(key, self.n_samples, self.horizon, params.shape[1:],
-                            self.sigma, self.gamma, params.dtype)
+                            1.0, self.gamma, params.dtype)
+        scale_all = scale
+        which = jnp.where(jnp.arange(self.n_samples) < self.n_samples - self.n_small, 0, 1)
+        scale = jnp.stack([jnp.broadcast_to(self.sigma, params.shape[1:]),
+                           jnp.broadcast_to(self.sigma_small, params.shape[1:])])[which]
+        return eps * scale[:, None] * scale_all         # broadcast over time
+
+    def mppi_iter(self, sim, control, x0s, params, key, n0, scale=1.0):
+        """One MPPI update of the (feasible) parameter trajectory ``params``."""
+        eps = self.sample_noise(key, params, scale)
         eps = eps.at[0].set(0.0)                       # always evaluate the nominal plan
         samples = control.project(params[None] + eps)  # feasible samples
         costs = self.sample_costs(sim, control, x0s, samples, n0)
         w, lam, ess = ess_weights(costs, self.ess_frac)
         new_params = jnp.tensordot(w, samples, axes=1)  # convex combination -> feasible
         info = dict(cost_nominal=costs[0], cost_min=jnp.min(costs), cost_mean=jnp.mean(costs),
-                    cost_std=jnp.std(costs), lam=lam, ess=ess)
+                    cost_std=jnp.std(costs), lam=lam, ess=ess,
+                    sigma_scale=jnp.asarray(scale, costs.dtype))
         return new_params, info
 
     def plan(self, sim, control, x0s, params, key, n0):
         """n_iter warm-started MPPI iterations. Returns params and per-iteration info."""
+        scale = 1.0 if self.sigma_fn is None else jnp.mean(jax.vmap(self.sigma_fn)(x0s))
+
         def body(p, k):
-            return self.mppi_iter(sim, control, x0s, p, k, n0)
+            return self.mppi_iter(sim, control, x0s, p, k, n0, scale)
         return jax.lax.scan(body, params, jax.random.split(key, self.n_iter))
 
     def predicted_cost(self, sim, control, x0s, params, n0):
         return jax.vmap(lambda x0: self.rollout_cost(sim, control, x0, params, n0))(x0s).mean()
 
     # ---------------------------------------------------------------- receding horizon
-    def mpc_chunk(self, sim, plant, control, x0s, params, key, n0, n_replans, record_fn):
+    def mpc_chunk(self, sim, plant, control, x0s, params, key, n0, n_replans, record_fn,
+                  observe=None):
         """
         ``n_replans`` receding-horizon replans starting at absolute step n0.
-        Each replan: plan with ``sim``, apply the first ``n_apply`` actuations to every
+        Each replan: plan with ``sim`` from ``observe(x)`` (the planner's view of each plant
+        state; identity by default), apply the first ``n_apply`` actuations to every
         state in ``x0s`` using ``plant``, shift the plan by n_apply (repeat last entry).
         """
+        observe = identity if observe is None else observe
         def replan(carry, k):
             xs, p = carry
             n_abs = n0 + k * self.n_apply
-            p, info = self.plan(sim, control, xs, p, jax.random.fold_in(key, k), n_abs)
+            xo = jax.vmap(observe)(xs)
+            p, info = self.plan(sim, control, xo, p, jax.random.fold_in(key, k), n_abs)
             info = jax.tree.map(lambda a: a[-1], info)               # last iteration
-            info["cost_pred"] = self.predicted_cost(sim, control, xs, p, n_abs)
+            info["cost_pred"] = self.predicted_cost(sim, control, xo, p, n_abs)
 
             def apply(xs, j):
                 u = control(j, p)
@@ -269,7 +303,7 @@ class MPPI(eqx.Module):
         return xs, params, jax.tree.map(merge, rec), merge(us), merge(applied), info
 
     def run(self, sim, control, x0s, n_replans, *, key, plant=None, chunk=None,
-            record_fn=None, callback=None, verbose=True, warmup_plans=0):
+            record_fn=None, callback=None, verbose=True, warmup_plans=0, observe=None):
         """
         Closed-loop receding-horizon control for ``n_replans`` replans
         (``n_replans * n_apply`` plant steps), executed in jitted chunks of ``chunk``
@@ -283,11 +317,14 @@ class MPPI(eqx.Module):
                 applied actuations (projection is idempotent).
             info     : per-replan MPPI diagnostics (n_replans,)
             final_states, final_params
+        ``observe(x)`` maps a plant state to the planner's state (e.g. a particle subset for
+        a cheaper planning model); identity by default.
         ``warmup_plans`` extra plan() calls (n_iter iterations each) are made at the
         initial state before the first actuation is applied (cold-start refinement).
         """
         plant = sim if plant is None else plant
         record_fn = record_fn or identity
+        observe = observe or identity
         chunk = n_replans if chunk is None else int(chunk)
         if control._params.shape[0] != self.horizon:
             raise ValueError(f"control trajectory length {control._params.shape[0]} "
@@ -296,7 +333,7 @@ class MPPI(eqx.Module):
         params = control.project(control._params)
         step_fn = _mpc_chunk_jit
         for w in range(int(warmup_plans)):
-            params, _ = _plan_jit(me, sim, control, x0s, params,
+            params, _ = _plan_jit(me, sim, control, _observe_jit(observe, x0s), params,
                                   jax.random.fold_in(key, 10_000_019 + w), jnp.asarray(0))
         out = dict(records=[], actuations=[], applied_params=[], info=[])
         xs, done, t_start = x0s, 0, time.perf_counter()
@@ -305,7 +342,7 @@ class MPPI(eqx.Module):
             t0 = time.perf_counter()
             xs, params, rec, us, applied, info = step_fn(
                 me, sim, plant, control, xs, params, jax.random.fold_in(key, done),
-                jnp.asarray(done * self.n_apply), n, record_fn)
+                jnp.asarray(done * self.n_apply), n, record_fn, observe)
             rec, us, applied, info = jax.device_get((rec, us, applied, info))
             for name, val in zip(("records", "actuations", "applied_params", "info"),
                                  (rec, us, applied, info)):

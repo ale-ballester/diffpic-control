@@ -8,7 +8,8 @@ C = {
 }
 SERIES = [C["blue"], C["orange"], C["aqua"], C["yellow"], C["magenta"], C["green"], C["violet"], C["red"]]
 # Entity -> colour (colour follows the entity, never its rank)
-ENTITY = {"MPPI": C["blue"], "LQR": C["orange"], "Uncontrolled": C["aqua"], "Reference": "#52514e"}
+ENTITY = {"MPPI": C["blue"], "LQR": C["orange"], "Uncontrolled": C["aqua"], "Energy+LQR": C["yellow"],
+          "Reference": "#52514e"}
 INK, INK2, SURFACE = "#0b0b0b", "#52514e", "#fcfcfb"
 
 

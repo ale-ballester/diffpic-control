@@ -188,6 +188,63 @@ def pic_mppi_smoke():
 
 
 @test
+def two_scale_noise_mixture():
+    sim, cost, mppi, control = _pendulum_problem()
+    m = MPPI(horizon=20, n_samples=4000, running_cost=cost.running, terminal_cost=cost.terminal,
+             sigma=3.0, gamma=2.0, sigma_small=0.3, small_frac=0.25)
+    eps = m.sample_noise(jax.random.key(0), jnp.zeros((20, 1)))
+    assert m.n_small == 1000
+    assert np.isclose(float(eps[:3000].std()), 3.0, rtol=0.03), float(eps[:3000].std())
+    assert np.isclose(float(eps[3000:].std()), 0.3, rtol=0.03), float(eps[3000:].std())
+
+
+@test
+def state_dependent_sigma():
+    sim, cost, mppi, control = _pendulum_problem()
+    f = lambda x: 0.5 + jnp.abs(x[0])                        # scale grows with |theta|
+    m = MPPI(horizon=20, n_samples=256, running_cost=cost.running, terminal_cost=cost.terminal,
+             sigma=1.0, gamma=1.0, sigma_fn=f)
+    _, info = m.plan(sim, control, jnp.array([[1.5, 0.0]]), control.params, jax.random.key(0), 0)
+    assert np.allclose(info["sigma_scale"], 2.0)
+    eps = m.sample_noise(jax.random.key(0), jnp.zeros((20, 1)), 2.0)
+    assert np.isclose(float(eps.std()), 2.0, rtol=0.05)
+
+
+@test
+def fourier_actuator_amplitude_norm():
+    N, L = 64, 10.0
+    act = FourierModeActuator(1, (N,), (L,), n_modes_space=3, include_dc=True, trajectory=2,
+                              u_max=1.0, norm="amplitude")
+    p = jnp.zeros(act.params.shape).at[1, 0, 0].set(0.1)    # DC
+    p = p.at[1, 2, 0].set(0.4).at[1, 2 + 3, 0].set(-0.2)    # mode 2: a = 0.4, b = -0.2
+    x = jnp.arange(N) * L / N
+    k = 2 * np.pi * 2 / L
+    assert np.allclose(act(1, p)[:, 0], 0.1 + 0.4 * np.cos(k * x) + 0.2 * np.sin(k * x), atol=1e-12)
+
+
+@test
+def planner_with_fewer_particles():
+    from pic_control import ParticleSubsample
+    plant = _small_pic()                                         # 8000 particles
+    planner = PICSimulation(1, (10.0,), 4000, (64,), 1.0, 2.4, 0.5, 0.1, 1.0)
+    obs = ParticleSubsample(planner, plant.N_particles)
+    x0 = plant.create_y0(jax.random.key(0))
+    xo = obs(x0)
+    assert xo[0].shape == (4000, 1) and np.isclose(float(xo[3].mean()), 1.0, rtol=1e-6)
+    assert np.isclose(float(jnp.mean(xo[1][:2000])), -float(jnp.mean(xo[1][2000:])), rtol=0.05)
+    cost = ModeEnergyCost(planner, modes=[1, 2])
+    act = FourierModeActuator(1, plant.N_mesh, plant.boxsize, n_modes_space=2, trajectory=5,
+                              u_max=0.5, norm="amplitude")
+    m = MPPI(horizon=5, n_samples=16, running_cost=cost.running, terminal_cost=cost.terminal,
+             sigma=0.1, gamma=2.0)
+    x0s = jax.tree.map(lambda a: a[None], x0)
+    r = m.run(planner, act, x0s, 3, key=jax.random.key(0), plant=plant, observe=obs,
+              verbose=False, record_fn=lambda x: x[0], warmup_plans=1)
+    assert r["records"].shape == (3, 1, 8000, 1)             # plant state is recorded
+    assert np.all(np.isfinite(r["info"]["cost_pred"]))
+
+
+@test
 def sharded_costs_match_unsharded():
     assert len(jax.devices()) >= 4, jax.devices()
     sim = _small_pic()

@@ -70,3 +70,22 @@ class ModeEnergyCost(eqx.Module):
 
     def terminal(self, sim, x, n):
         return self.terminal_weight * self.mode_energy(x[3])
+
+
+class FieldAmplitudeSigma(eqx.Module):
+    """
+    State-dependent exploration for MPPI (``sigma_fn``): returns
+        clip(kappa * A, sigma_min, sigma_max),   A = sqrt(4 W_M / L_vol)
+    i.e. proportional to the real-space amplitude of the field in the cost modes (for a
+    single mode a cos(kx), W = a^2 Vol / 4). Use with MPPI(sigma=1.0, ...) so that the
+    exploration std in actuator amplitude units equals this value. Rationale: cancelling
+    a mode needs a control field of the order of that mode's own field.
+    """
+    cost: ModeEnergyCost
+    kappa: float = eqx.field(static=True)
+    sigma_min: float = eqx.field(static=True)
+    sigma_max: float = eqx.field(static=True)
+
+    def __call__(self, x):
+        A = jnp.sqrt(4.0 * self.cost.mode_energy(x[3]) / self.cost.vol)
+        return jnp.clip(self.kappa * A, self.sigma_min, self.sigma_max)
