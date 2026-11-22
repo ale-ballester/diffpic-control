@@ -1,179 +1,325 @@
-import math
+"""
+Model Predictive Path Integral (MPPI) control in JAX / Equinox.
+
+Interfaces
+----------
+Simulator ``sim`` (an eqx.Module) must provide
+    sim.step(x, n, u) -> x_next
+        Advance the state ``x`` (any pytree) by one time step. ``n`` is the absolute
+        integer step index at the start of the step, ``u`` the actuation applied.
+
+Controller ``control`` (an eqx.Module) must provide
+    control._params                  raw parameter trajectory, shape (horizon, *param_shape)
+    control.project(params) -> params
+        Idempotent projection onto a convex feasible set (e.g. a box). Used on the
+        perturbed samples, so the MPPI update (a convex combination of feasible
+        samples) is feasible by construction and never needs clamping again.
+    control(n, params) -> u
+        Actuation for local horizon step ``n`` given a parameter trajectory.
+
+Costs (callables, may be eqx.Modules / bound methods holding arrays)
+    running_cost(sim, x_next, u, n_next) -> scalar   evaluated after every step
+    terminal_cost(sim, x_H, n_H) -> scalar           evaluated at the end of the horizon
+    The rollout cost is   mean_n running_cost  +  terminal_cost.
+    ``n_next`` / ``n_H`` are absolute step indices of the state passed in, so
+    time-dependent references (tracking) see the true time, not horizon-local time.
+
+Temperature
+-----------
+The inverse temperature is chosen adaptively at every MPPI iteration so that the
+effective sample size of the importance weights equals ``ess_frac * n_samples``
+(bisection in log-temperature). The resulting weights are invariant to any affine
+rescaling of the cost (L -> a L + b, a > 0), so no cost-scale-dependent tuning of a
+temperature is required.
+"""
+import time
+from typing import Any, Callable, Optional
+
+import numpy as np
 import jax
 import jax.numpy as jnp
-import jax.nn as jnn
-from jax_tqdm import scan_tqdm
 import equinox as eqx
+from jax.sharding import Mesh, PartitionSpec as P
 
-# TODO: Simulation and control wrappers to allow this MPPI implementation to generalize
-# and abstract away from current PICSimulation and FourierModeActuator implementations
+
+# ----------------------------------------------------------------------------------
+# Helpers
+# ----------------------------------------------------------------------------------
+def identity(x):
+    return x
+
+
+def set_params(control, new_params):
+    """Return a copy of ``control`` with its raw parameter trajectory replaced."""
+    return eqx.tree_at(lambda c: c._params, control, new_params, is_leaf=lambda x: x is None)
+
+
+def colored_noise(key, n_samples, horizon, param_shape, sigma, gamma, dtype=None):
+    """
+    Gaussian noise of shape (n_samples, horizon, *param_shape), correlated along the time
+    axis with power spectral density S(f) ~ f^(-gamma). gamma = 0 gives white noise.
+
+    The marginal (per time step) standard deviation is exactly ``sigma`` for every gamma:
+    with x = irfft(X) (norm='backward'), Re/Im X_k ~ N(0, a_k^2) independently,
+        Var(x_t) = (1/T^2) [a_0^2 + 4 sum_{0<k<T/2} a_k^2 + a_{T/2}^2 (T even)],
+    because irfft discards the imaginary parts of the DC and Nyquist bins.
+    ``sigma`` may be a scalar or an array broadcastable to ``param_shape``.
+    """
+    dtype = dtype or jnp.result_type(float)
+    T = int(horizon)
+    nf = T // 2 + 1
+    f = jnp.arange(nf, dtype=dtype) / T
+    f = jnp.maximum(f, 1.0 / T)                       # regularise the DC bin
+    amp = f ** (-jnp.asarray(gamma, dtype) / 2.0)      # (nf,)
+    w = jnp.full((nf,), 4.0, dtype).at[0].set(1.0)
+    if T % 2 == 0:
+        w = w.at[-1].set(1.0)
+    var = jnp.sum(w * amp ** 2) / T ** 2
+    amp = amp / jnp.sqrt(var)                          # unit marginal variance
+    shape = (2, n_samples, nf) + tuple(param_shape)
+    z = jax.random.normal(key, shape, dtype)
+    amp = amp.reshape((1, 1, nf) + (1,) * len(param_shape))
+    z = amp * z
+    eps = jnp.fft.irfft(z[0] + 1j * z[1], n=T, axis=1)
+    return jnp.asarray(sigma, dtype) * eps
+
+
+def ess_weights(costs, ess_frac, n_bisect=60):
+    """
+    Importance weights w_i ~ exp(-(c_i - min c)/lam) with lam chosen such that
+    ESS = (sum w)^2 / sum w^2 = ess_frac * N.
+
+    ESS is monotonically increasing in lam (d log ESS / d(1/lam) = 2(E_q[c] - E_p[c]) <= 0
+    with p ~ e^{-c/lam}, q ~ e^{-2c/lam}), so bisection in log(lam) is exact up to tolerance.
+    Costs are normalised by their standard deviation before the bisection (numerical
+    conditioning only; the weights do not depend on it).
+
+    Returns (weights, lam in original cost units, achieved ESS).
+    """
+    N = costs.shape[0]
+    c = costs - jnp.min(costs)
+    scale = jnp.std(c)
+    degenerate = scale <= 1e-30 * (1.0 + jnp.abs(jnp.min(costs)))
+    c = c / jnp.where(degenerate, 1.0, scale)
+    target = jnp.clip(ess_frac * N, 1.0, N)
+
+    def ess(loglam):
+        w = jnp.exp(-c / jnp.exp(loglam))
+        return jnp.sum(w) ** 2 / jnp.sum(w ** 2)
+
+    def body(_, lohi):
+        lo, hi = lohi
+        mid = 0.5 * (lo + hi)
+        too_peaked = ess(mid) < target          # need a larger temperature
+        return jnp.where(too_peaked, mid, lo), jnp.where(too_peaked, hi, mid)
+
+    lo, hi = jax.lax.fori_loop(0, n_bisect, body, (jnp.log(1e-6), jnp.log(1e6)))
+    loglam = 0.5 * (lo + hi)
+    w = jnp.exp(-c / jnp.exp(loglam))
+    w = jnp.where(degenerate, jnp.ones_like(w), w)
+    w = w / jnp.sum(w)
+    lam = jnp.where(degenerate, jnp.inf, jnp.exp(loglam) * scale)
+    return w, lam, 1.0 / jnp.sum(w ** 2)
+
+
+def replicate(tree, mesh):
+    """device_put all array leaves of a pytree replicated over ``mesh``."""
+    if mesh is None:
+        return tree
+    sh = jax.sharding.NamedSharding(mesh, P())
+    dyn, static = eqx.partition(tree, eqx.is_array)
+    return eqx.combine(jax.device_put(dyn, sh), static)
+
+
+# ----------------------------------------------------------------------------------
+# MPPI
+# ----------------------------------------------------------------------------------
+@eqx.filter_jit
+def _mpc_chunk_jit(me, sim, plant, control, xs, p, key, n0, n, record_fn):
+    # module-level so the compilation cache is shared across MPPI.run calls
+    return me.mpc_chunk(sim, plant, control, xs, p, key, n0, n, record_fn)
+
+
+@eqx.filter_jit
+def _plan_jit(me, sim, control, xs, p, key, n0):
+    return me.plan(sim, control, xs, p, key, n0)
 
 
 class MPPI(eqx.Module):
-    T_hor: int
-    N_iter: int
-    N_traj: int
-    lam: float
-    sigma: float
-    gamma: float
-    running_loss: callable
-    terminal_loss: callable
+    horizon: int = eqx.field(static=True)          # planning horizon (steps)
+    n_samples: int = eqx.field(static=True)        # rollouts per iteration (incl. nominal)
+    n_iter: int = eqx.field(static=True)           # MPPI iterations per replan (warm-started)
+    n_apply: int = eqx.field(static=True)          # plant steps executed per replan
+    sample_batch_size: Optional[int] = eqx.field(static=True)  # lax.map chunking (memory)
+    mesh: Optional[Mesh] = eqx.field(static=True)  # shard samples over devices if given
+    sigma: jax.Array                               # exploration std (scalar or per-param)
+    gamma: jax.Array                               # noise colour exponent (0 = white)
+    ess_frac: jax.Array                            # target ESS / n_samples
+    running_cost: Callable
+    terminal_cost: Callable
 
-    def __init__(self, T_hor, N_iter, N_traj, running_loss, terminal_loss, lam, sigma, gamma=None):
-        self.T_hor = T_hor
-        self.N_iter = N_iter
-        self.N_traj = N_traj # multiplies the number of initial conditions
-        self.lam = lam
-        self.sigma = sigma
-        self.gamma = gamma            
-        self.running_loss = eqx.filter_jit(running_loss) # Takes the whole simulation state - including the control!
-        self.terminal_loss = eqx.filter_jit(terminal_loss) # Takes the whole simulation state - including the control!
-    
-    def update_control_params(self,control,new_params):
-        return eqx.tree_at(
-            lambda s: (s._params),
-            control,
-            (new_params),
-            is_leaf=lambda x: x is None,
-        )
-    
-    def propagate_trajectory(self, sim, control, y0, epsilons, zero=False):
-        print("Tracing/Compiling...")
-        # TODO: Take epsilons out and vmap over epsilons instead of keys
-        # That allows to do the case e=0 at the same time.
-        # Propagate control trajectory
-        """ control_shape = control.params.shape # should be (N_times,param_shape)
-        if not zero:
-            control_shape_flatten = jnp.reshape(control.params,(control_shape[0],-1)).shape # (N_times,N_params)
-            epsilons = jax.random.normal(key,control_shape_flatten).T
-            #jax.debug.print("Epsilons flat: {x}", x=epsilons)
-            #print("Epsilons flat shape: ", epsilons.shape)
-            epsilons = (self.sigma @ epsilons).T
-            #jax.debug.print("Epsilons: {x}", x=epsilons)
-            epsilons = jnp.reshape(epsilons,control_shape)
-            #print("Epsilons shape: ", epsilons.shape)
-            #print("Control shape: ", control.params.shape)
-        else:
-            epsilons = jnp.zeros(control_shape) """
-        control_params_traj_noise = control.params + epsilons
+    def __init__(self, *, horizon, n_samples, running_cost, terminal_cost, sigma,
+                 gamma=0.0, ess_frac=0.1, n_iter=1, n_apply=1,
+                 sample_batch_size=None, mesh=None):
+        self.horizon = int(horizon)
+        self.n_samples = int(n_samples)
+        self.n_iter = int(n_iter)
+        self.n_apply = int(n_apply)
+        if not 1 <= self.n_apply <= self.horizon:
+            raise ValueError("need 1 <= n_apply <= horizon")
+        self.sample_batch_size = sample_batch_size
+        self.mesh = mesh
+        if mesh is not None and self.n_samples % mesh.size != 0:
+            raise ValueError(f"n_samples={n_samples} must be divisible by #devices={mesh.size}")
+        # Stored as arrays so that changing them does not trigger recompilation.
+        self.sigma = jnp.asarray(sigma, dtype=jnp.result_type(float))
+        self.gamma = jnp.asarray(gamma, dtype=jnp.result_type(float))
+        self.ess_frac = jnp.asarray(ess_frac, dtype=jnp.result_type(float))
+        self.running_cost = running_cost
+        self.terminal_cost = terminal_cost
 
-        # This whole function is vmapped over y0s, so it might be inefficient to have a vmap for the control and then a vmap for trajectories
-        control_traj = jax.vmap(lambda n: control(n=n,params=control_params_traj_noise), in_axes=0)(jnp.arange(sim.n_steps))
+    # ---------------------------------------------------------------- rollouts
+    def rollout_cost(self, sim, control, x0, params, n0):
+        """Cost of the parameter trajectory ``params`` starting from state x0 at step n0."""
+        def body(carry, n):
+            x, c = carry
+            u = control(n, params)
+            x = sim.step(x, n0 + n, u)
+            c = c + self.running_cost(sim, x, u, n0 + n + 1)
+            return (x, c), None
 
-        #jax.debug.print("Control diff: {x}", x=jnp.max(jnp.abs(control_traj - control_params_traj_noise)))
+        zero = jnp.zeros((), jnp.result_type(float))
+        (xH, c), _ = jax.lax.scan(body, (x0, zero), jnp.arange(self.horizon))
+        return c / self.horizon + self.terminal_cost(sim, xH, n0 + self.horizon)
 
-        # Propagate state trajectory and compute total loss
-        loss = sim.run_simulation_opt(y0, control_traj, self.running_loss, self.terminal_loss)
+    def _costs_local(self, sim, control, x0s, samples, n0):
+        """Costs of a batch of samples, averaged over the initial-condition batch x0s."""
+        def one(p):
+            return jax.vmap(lambda x0: self.rollout_cost(sim, control, x0, p, n0))(x0s).mean()
+        if self.sample_batch_size is None:
+            return jax.vmap(one)(samples)
+        return jax.lax.map(one, samples, batch_size=self.sample_batch_size)
 
-        return loss
-    
-    def mppi_iter(self, sim, control, y0s, key):
-        #keys = jax.random.split(key,num=self.N_traj)
-        control_shape = control.params.shape
-        control_shape_flatten = jnp.reshape(control.params,(control_shape[0],-1)).T.shape # (N_params,N_times)
-        if self.gamma is None:
-            epsilons = jax.random.normal(key,(self.N_traj,)+control_shape_flatten)
-            epsilons = (self.sigma * epsilons).T
-        else:
-            N = math.floor(control_shape_flatten[1]/2) + 1
-            eps_shape = (N,int(control_shape_flatten[0]))
-            epsilons = jax.random.normal(key,(2,self.N_traj,)+eps_shape)
-            print(epsilons.shape)
-            zeta = (1.0/control_shape_flatten[1]**2)*(N**self.gamma)*(1+4*jnp.sum((1.0/jnp.arange(1,N)**self.gamma)))
-            Ns = jnp.arange(N) / N
-            Ns = jnp.where(1.0/N > Ns, 1.0/N, Ns)
-            sigma = (Ns**(-self.gamma/2.0)) * self.sigma / jnp.sqrt(zeta)
-            sigma = sigma[None,None,:,None]
-            epsilons = sigma * epsilons
-            print(epsilons.shape)
-            epsilons = epsilons[0] + 1j * epsilons[1]
-            epsilons = jnp.fft.irfftn(epsilons,axes=(1,),s=(control_shape_flatten[1],))
-        epsilons = jnp.reshape(epsilons,(self.N_traj,)+control_shape)
-        zeros = jnp.zeros((1,)+control_shape)
-        epsilons = jnp.concatenate((epsilons,zeros),axis=0)
-        # Get trajectory losses
-        losses = jax.vmap(
-            jax.vmap(self.propagate_trajectory, in_axes=(None,None,0,None)), in_axes=(None,None,None,0)
-        )(sim,control,y0s,epsilons)
-        print("Losses shape 1: ", losses.shape)
-        print("Epsilons shape 1: ", epsilons.shape)
-        #loss_zero, eps_zero = jax.vmap(lambda y0: self.propagate_trajectory(sim,control,y0,keys[0],zero=True), in_axes=(0))(y0s)
-        #print("Losses zero shape 1: ", loss_zero.shape)
-        #print("Epsilons zero shape 1: ", eps_zero.shape)
-        #losses = jnp.concatenate((losses,loss_zero[None,...]))
-        #epsilons = jnp.concatenate((epsilons,eps_zero[None,...]))
-        #print("Losses shape 1: ", losses.shape)
-        #print("Epsilons shape 1: ", epsilons.shape)
-        losses = jnp.reshape(losses,(-1,))
-        #epsilons = jnp.reshape(epsilons, (-1,)+epsilons.shape[2:])
-        print("Losses shape 2: ", losses.shape)
-        print("Epsilons shape 2: ", epsilons.shape)
-        min_loss = jnp.min(losses)
-        losses = losses - min_loss # avoid exponential blow up
+    def sample_costs(self, sim, control, x0s, samples, n0):
+        if self.mesh is None:
+            return self._costs_local(sim, control, x0s, samples, n0)
+        # Explicit data parallelism: each device rolls out its slice of the samples.
+        dyn, static = eqx.partition((self, sim, control, x0s), eqx.is_array)
 
-        # Compute trajectory weights
-        weights = jnp.exp(-losses/self.lam)
-        eta = jnp.sum(weights)
-        weights = weights / eta
+        def local(dyn, samples_local, n0):
+            me, sim_, control_, x0s_ = eqx.combine(dyn, static)
+            return me._costs_local(sim_, control_, x0s_, samples_local, n0)
 
-        # Control update
-        #print("Updates shape: ", jnp.dot(epsilons.T,weights).T.shape)
-        #print("Control for update shape: ", control.params.shape)
-        #jax.debug.print("Updates values: {u}", u=jnp.dot(epsilons.T,weights).T)
-        new_params = control.params + jnp.dot(epsilons.T,weights).T
-        #print("New params: ", new_params)
-        control = self.update_control_params(control,new_params)
-        #jax.debug.print("New params in control: {c}", c=control.params.shape)
-        return control
-    
-    def mppi_batch(self, sim, control, y0s, num, *, key):
-        keys = jax.random.split(key,num=num)
+        axis = self.mesh.axis_names[0]
+        f = jax.shard_map(local, mesh=self.mesh, in_specs=(P(), P(axis), P()),
+                          out_specs=P(axis), check_vma=False)
+        return f(dyn, samples, n0)
 
-        def control_iter(control,n):
-            control = self.mppi_iter(sim,control,y0s,keys[n])
-            return control, None
-        
-        control, _ = jax.lax.scan(control_iter, control, xs=jnp.arange(num), length=num)
-        #jax.debug.print("New params in control (batch): {c}", c=control.params.shape)
-        return control
-    
-    #@eqx.filter_jit
-    def roll(self,sim,current_states,key):
-        y0s, control = current_states
-        #print("control params in roll 0: ", control.params.shape)
-        control = self.mppi_batch(sim, control, y0s, self.N_iter, key=key)
-        loss = jax.vmap(sim.run_simulation_opt, in_axes=(0,None,None,None))(y0s, control.params, self.running_loss, self.terminal_loss)
-        loss = loss.mean()
-        #print("control params in roll: ", control.params.shape)
-        #print("len(y0): ", y0s.shape)
-        u = control(n=jnp.arange(1)[0],params=control.params)
-        new_states = jax.vmap(lambda y0: sim.step(y0,0,control_state=u), in_axes=(0,))(y0s)
-        shifted_params = jnp.concatenate((control.params[1:],control.params[-1:]))
-        shifted_control = self.update_control_params(control,shifted_params)
-        return (new_states,shifted_control), (y0s,control.params[0],loss) # change control to shifted_control
+    # ---------------------------------------------------------------- planning
+    def mppi_iter(self, sim, control, x0s, params, key, n0):
+        """One MPPI update of the (feasible) parameter trajectory ``params``."""
+        eps = colored_noise(key, self.n_samples, self.horizon, params.shape[1:],
+                            self.sigma, self.gamma, params.dtype)
+        eps = eps.at[0].set(0.0)                       # always evaluate the nominal plan
+        samples = control.project(params[None] + eps)  # feasible samples
+        costs = self.sample_costs(sim, control, x0s, samples, n0)
+        w, lam, ess = ess_weights(costs, self.ess_frac)
+        new_params = jnp.tensordot(w, samples, axes=1)  # convex combination -> feasible
+        info = dict(cost_nominal=costs[0], cost_min=jnp.min(costs), cost_mean=jnp.mean(costs),
+                    cost_std=jnp.std(costs), lam=lam, ess=ess)
+        return new_params, info
 
-    @eqx.filter_jit
-    def optimize(self,sim,control,n_ics=0,y0s=None,*,key):
-        key_ic, key = jax.random.split(key,num=2)
-        keys = jax.random.split(key,num=self.T_hor)
+    def plan(self, sim, control, x0s, params, key, n0):
+        """n_iter warm-started MPPI iterations. Returns params and per-iteration info."""
+        def body(p, k):
+            return self.mppi_iter(sim, control, x0s, p, k, n0)
+        return jax.lax.scan(body, params, jax.random.split(key, self.n_iter))
 
-        keys_ic = jax.random.split(key_ic,num=n_ics)
-        if n_ics > 0:
-            y0s = jax.vmap(sim.create_y0, in_axes=0)(keys_ic)
-        elif y0s is None:
-            raise ValueError("If n_ics <= 0, you must provide your own initial conditions.")
-        initial_state = (y0s,control)
+    def predicted_cost(self, sim, control, x0s, params, n0):
+        return jax.vmap(lambda x0: self.rollout_cost(sim, control, x0, params, n0))(x0s).mean()
 
-        @scan_tqdm(self.T_hor)
-        def roll_out(s,nk):
-            n, k = nk
-            return self.roll(sim,s,k)
+    # ---------------------------------------------------------------- receding horizon
+    def mpc_chunk(self, sim, plant, control, x0s, params, key, n0, n_replans, record_fn):
+        """
+        ``n_replans`` receding-horizon replans starting at absolute step n0.
+        Each replan: plan with ``sim``, apply the first ``n_apply`` actuations to every
+        state in ``x0s`` using ``plant``, shift the plan by n_apply (repeat last entry).
+        """
+        def replan(carry, k):
+            xs, p = carry
+            n_abs = n0 + k * self.n_apply
+            p, info = self.plan(sim, control, xs, p, jax.random.fold_in(key, k), n_abs)
+            info = jax.tree.map(lambda a: a[-1], info)               # last iteration
+            info["cost_pred"] = self.predicted_cost(sim, control, xs, p, n_abs)
 
-        #roll(initial_state,keys_ic[0])
-        
-        final_state_control, histories = jax.lax.scan(roll_out, initial_state, xs=(jnp.arange(self.T_hor), keys), length=self.T_hor)
+            def apply(xs, j):
+                u = control(j, p)
+                xs = jax.vmap(lambda x: plant.step(x, n_abs + j, u))(xs)
+                return xs, (jax.vmap(record_fn)(xs), u)
 
-        _ , control = final_state_control
-        states, opt_control_params, loss = histories
+            xs, (rec, us) = jax.lax.scan(apply, xs, jnp.arange(self.n_apply))
+            applied = p[:self.n_apply]
+            p = jnp.concatenate([p[self.n_apply:], jnp.repeat(p[-1:], self.n_apply, axis=0)])
+            return (xs, p), (rec, us, applied, info)
 
-        return states, loss, control, self.update_control_params(control,opt_control_params)
+        (xs, params), (rec, us, applied, info) = jax.lax.scan(
+            replan, (x0s, params), jnp.arange(n_replans))
+        # merge (n_replans, n_apply, ...) -> (n_replans * n_apply, ...)
+        merge = lambda a: a.reshape((-1,) + a.shape[2:])
+        return xs, params, jax.tree.map(merge, rec), merge(us), merge(applied), info
+
+    def run(self, sim, control, x0s, n_replans, *, key, plant=None, chunk=None,
+            record_fn=None, callback=None, verbose=True, warmup_plans=0):
+        """
+        Closed-loop receding-horizon control for ``n_replans`` replans
+        (``n_replans * n_apply`` plant steps), executed in jitted chunks of ``chunk``
+        replans so that progress can be logged / checkpointed between chunks.
+
+        Returns a dict of host (numpy) arrays:
+            records  : record_fn(x) after every plant step, shape (n_steps, n_ics, ...)
+            actuations : applied actuations u, (n_steps, ...)
+            applied_params : applied raw params, (n_steps, *param_shape). Feeding these
+                to ``control`` (trajectory of length n_steps) replays exactly the
+                applied actuations (projection is idempotent).
+            info     : per-replan MPPI diagnostics (n_replans,)
+            final_states, final_params
+        ``warmup_plans`` extra plan() calls (n_iter iterations each) are made at the
+        initial state before the first actuation is applied (cold-start refinement).
+        """
+        plant = sim if plant is None else plant
+        record_fn = record_fn or identity
+        chunk = n_replans if chunk is None else int(chunk)
+        if control._params.shape[0] != self.horizon:
+            raise ValueError(f"control trajectory length {control._params.shape[0]} "
+                             f"!= horizon {self.horizon}")
+        me, sim, plant, control, x0s = replicate((self, sim, plant, control, x0s), self.mesh)
+        params = control.project(control._params)
+        step_fn = _mpc_chunk_jit
+        for w in range(int(warmup_plans)):
+            params, _ = _plan_jit(me, sim, control, x0s, params,
+                                  jax.random.fold_in(key, 10_000_019 + w), jnp.asarray(0))
+        out = dict(records=[], actuations=[], applied_params=[], info=[])
+        xs, done, t_start = x0s, 0, time.perf_counter()
+        while done < n_replans:
+            n = min(chunk, n_replans - done)
+            t0 = time.perf_counter()
+            xs, params, rec, us, applied, info = step_fn(
+                me, sim, plant, control, xs, params, jax.random.fold_in(key, done),
+                jnp.asarray(done * self.n_apply), n, record_fn)
+            rec, us, applied, info = jax.device_get((rec, us, applied, info))
+            for name, val in zip(("records", "actuations", "applied_params", "info"),
+                                 (rec, us, applied, info)):
+                out[name].append(val)
+            done += n
+            dt = time.perf_counter() - t0
+            if verbose:
+                print(f"[MPPI] replans {done:5d}/{n_replans}  chunk {dt:8.2f}s "
+                      f"({dt / n:.3f}s/replan)  ESS {np.mean(info['ess']):7.1f}  "
+                      f"cost_pred {info['cost_pred'][-1]:.4e}  "
+                      f"elapsed {time.perf_counter() - t_start:8.1f}s", flush=True)
+            if callback is not None:
+                callback(done, out)
+        cat = lambda xs: jax.tree.map(lambda *a: np.concatenate(a, axis=0), *xs)
+        return dict(records=cat(out["records"]), actuations=cat(out["actuations"]),
+                    applied_params=cat(out["applied_params"]), info=cat(out["info"]),
+                    final_states=jax.device_get(xs), final_params=jax.device_get(params))

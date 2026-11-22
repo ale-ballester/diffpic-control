@@ -1,0 +1,319 @@
+"""
+MPPI validation on the torque-limited pendulum (theta = 0 upright).
+
+Cases (increasing difficulty)
+  stabilize : theta0 = pi/6 -> upright, |u| <= 8 (> mgL sin(pi/6) = 5, so it is directly
+              recoverable). Compared against saturated LQR on the linearisation.
+  swingup_angle : theta0 = pi (hanging) -> upright with |u| <= 3 < mgL = 10 and the pure
+              angle cost. Needs several swings (> horizon): documents the "lean" local minimum.
+  swingup   : as swingup_angle with energy shaping added to the cost (see pendulum.py).
+  track     : square-wave reference alternating upright (0) / hanging (pi) every 10 s,
+              |u| <= 3. Tests the absolute-time cost interface (swing up AND down).
+  mismatch  : swingup, but the plant differs from the planning model (m 1.2, L 1.1,
+              friction 0.15, unmodelled disturbance 0.5 sin(1.7 t)).
+
+Sweeps (on swingup and swingup_angle, 5 seeds each): ess_frac x gamma grid, n_samples, n_iter.
+Run in parallel parts (--sweep-part gamma=<g> | N | iter), then aggregate with --sweep-plot.
+Outputs: plots/pendulum/<case>/*.png, plots/pendulum/sweep/*.png, results/pendulum/*.json
+"""
+import argparse
+import json
+import os
+import time
+
+import jax
+jax.config.update("jax_enable_x64", True)
+import jax.numpy as jnp
+import numpy as np
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+
+from mppi_optimizer import MPPI
+from control import TrajectoryControl
+from pendulum import Pendulum, PendulumCost, lqr_gain, simulate_policy
+import plot_style
+from plot_style import ENTITY, INK2
+
+plot_style.apply()
+DT = 0.05
+
+ENERGY = dict(w_energy=1.0)
+CASES = {
+    "stabilize": dict(theta0=np.pi / 6, T=5.0, u_max=8.0, horizon=20, sigma=4.0, gamma=3.0,
+                      ess_frac=0.1, n_samples=1024, n_iter=3, warmup_plans=5, cost=dict()),
+    "swingup_angle": dict(theta0=np.pi, T=10.0, u_max=3.0, horizon=50, sigma=3.0, gamma=3.0,
+                          ess_frac=0.1, n_samples=1024, n_iter=3, warmup_plans=5, cost=dict()),
+    "swingup":   dict(theta0=np.pi, T=10.0, u_max=3.0, horizon=50, sigma=3.0, gamma=3.0,
+                      ess_frac=0.1, n_samples=1024, n_iter=3, warmup_plans=5, cost=dict(ENERGY)),
+    "track":     dict(theta0=np.pi, T=40.0, u_max=3.0, horizon=50, sigma=3.0, gamma=3.0,
+                      ess_frac=0.1, n_samples=1024, n_iter=3, warmup_plans=5,
+                      cost=dict(ENERGY, ref_a=0.0, ref_b=np.pi, ref_period=20.0)),
+    "mismatch":  dict(theta0=np.pi, T=20.0, u_max=3.0, horizon=50, sigma=3.0, gamma=3.0,
+                      ess_frac=0.1, n_samples=1024, n_iter=3, warmup_plans=5, cost=dict(ENERGY),
+                      plant=dict(m=1.2, L=1.1, b=0.15, dist_amp=0.5, dist_freq=1.7)),
+}
+
+
+def wrap(a):
+    return (np.asarray(a) + np.pi) % (2 * np.pi) - np.pi
+
+
+def run_mppi(cfg, seed=0, **over):
+    cfg = {**cfg, **over}
+    sim = Pendulum(dt=DT)
+    plant = Pendulum(dt=DT, **cfg["plant"]) if "plant" in cfg else sim
+    cost = PendulumCost(DT, **cfg["cost"])
+    mppi = MPPI(horizon=cfg["horizon"], n_samples=cfg["n_samples"], n_iter=cfg["n_iter"],
+                running_cost=cost.running, terminal_cost=cost.terminal,
+                sigma=cfg["sigma"], gamma=cfg["gamma"], ess_frac=cfg["ess_frac"])
+    control = TrajectoryControl(cfg["horizon"], shape=(1,), u_max=cfg["u_max"])
+    x0s = jnp.array([[cfg["theta0"], 0.0]])
+    n_steps = int(round(cfg["T"] / DT))
+    t0 = time.perf_counter()
+    res = mppi.run(sim, control, x0s, n_steps, key=jax.random.key(seed), plant=plant, verbose=False,
+                   warmup_plans=cfg.get("warmup_plans", 0))
+    wall = time.perf_counter() - t0
+    xs = np.vstack([np.asarray(x0s), res["records"][:, 0]])        # (n+1, 2)
+    us = res["actuations"][:, 0]                                    # (n,)
+    return dict(xs=xs, us=us, info=res["info"], wall=wall, cost=cost, plant=plant, sim=sim,
+                applied=res["applied_params"], control=control, x0s=x0s)
+
+
+def metrics(xs, us, cost, settle_tol=(0.15, 0.5)):
+    n = np.arange(1, len(xs))
+    stage = np.array(jax.vmap(cost.running, in_axes=(None, 0, 0, 0))(None, xs[1:], us[:, None], n))
+    t = n * DT
+    err = wrap(xs[1:, 0] - np.asarray(cost.ref(t)))
+    ok = (np.abs(err) < settle_tol[0]) & (np.abs(xs[1:, 1]) < settle_tol[1])
+    # settling time: first time after which the state stays within tolerance
+    bad = np.where(~ok)[0]
+    settle = 0.0 if len(bad) == 0 else (t[bad[-1] + 1] if bad[-1] + 1 < len(t) else np.nan)
+    return dict(J=float(stage.mean()), settle_time=float(settle),
+                mean_abs_err=float(np.abs(err).mean()), frac_on_target=float(ok.mean()),
+                max_abs_u=float(np.abs(us).max())), stage
+
+
+def plot_case(name, cfg, runs, out):
+    """runs: {label: (xs, us, stage)}."""
+    os.makedirs(out, exist_ok=True)
+    cost = PendulumCost(DT, **cfg["cost"])
+    fig, ax = plt.subplots(4, 1, figsize=(8, 9), sharex=True)
+    for label, (xs, us, stage) in runs.items():
+        t = np.arange(len(xs)) * DT
+        th = wrap(xs[:, 0]).astype(float)
+        th[1:][np.abs(np.diff(th)) > np.pi] = np.nan          # don't draw wrap-around jumps
+        ax[0].plot(t, th, color=ENTITY[label], label=label)
+        ax[1].plot(t, xs[:, 1], color=ENTITY[label])
+        ax[2].step(t[:-1], us, where="post", color=ENTITY[label])
+        ax[3].semilogy(t[1:], np.maximum(stage, 1e-8), color=ENTITY[label])
+    t = np.arange(len(next(iter(runs.values()))[0])) * DT
+    ref = wrap(np.asarray(cost.ref(t))).astype(float)
+    ref[1:][np.abs(np.diff(ref)) > np.pi] = np.nan
+    ax[0].plot(t, ref, ls="--", lw=1.2, color=ENTITY["Reference"], label="Reference")
+    ax[0].set_ylabel(r"$\theta$ (rad, 0 = upright)")
+    ax[0].set_yticks([-np.pi, -np.pi / 2, 0, np.pi / 2, np.pi], [r"$-\pi$", r"$-\pi/2$", "0", r"$\pi/2$", r"$\pi$"])
+    ax[0].legend(ncol=4, loc="upper right")
+    ax[1].set_ylabel(r"$\omega$ (rad/s)")
+    for s in (-1, 1):
+        ax[2].axhline(s * cfg["u_max"], ls=":", lw=1, color=INK2)
+    ax[2].set_ylabel(r"torque $u$")
+    ax[3].set_ylabel("stage cost")
+    ax[3].set_xlabel("t (s)")
+    ax[0].set_title(f"Pendulum: {name}")
+    fig.savefig(os.path.join(out, "trajectory.png"))
+    plt.close(fig)
+
+    # phase portrait
+    fig, a = plt.subplots(figsize=(5, 4))
+    for label, (xs, _, _) in runs.items():
+        a.plot(wrap(xs[:, 0]), xs[:, 1], ".", ms=2, color=ENTITY[label], label=label)
+    a.set_xlabel(r"$\theta$ (wrapped)"), a.set_ylabel(r"$\omega$"), a.legend()
+    a.set_title(f"Phase portrait: {name}")
+    fig.savefig(os.path.join(out, "phase.png"))
+    plt.close(fig)
+
+
+def plot_diagnostics(name, cfg, info, out):
+    t = np.arange(len(info["ess"])) * DT
+    fig, ax = plt.subplots(3, 1, figsize=(8, 7), sharex=True)
+    ax[0].plot(t, info["ess"] / cfg["n_samples"], color=ENTITY["MPPI"])
+    ax[0].axhline(cfg["ess_frac"], ls="--", lw=1, color=INK2)
+    ax[0].set_ylabel("ESS / N")
+    ax[0].set_ylim(0, max(0.3, 1.5 * cfg["ess_frac"]))
+    ax[1].semilogy(t, info["lam"], color=ENTITY["MPPI"])
+    ax[1].set_ylabel(r"temperature $\lambda$ (cost units)")
+    ax[2].semilogy(t, info["cost_mean"], color="#86b6ef", label="sample mean")
+    ax[2].semilogy(t, info["cost_nominal"], color=ENTITY["MPPI"], lw=1, ls=":", label="nominal (before update)")
+    ax[2].semilogy(t, info["cost_pred"], color=ENTITY["MPPI"], label="after update (predicted)")
+    ax[2].set_ylabel("horizon cost")
+    ax[2].set_xlabel("t (s)")
+    ax[2].legend()
+    ax[0].set_title(f"MPPI diagnostics: {name}")
+    fig.savefig(os.path.join(out, "mppi_diagnostics.png"))
+    plt.close(fig)
+
+
+def run_cases(names, outroot, resroot):
+    summary = {}
+    for name in names:
+        cfg = CASES[name]
+        out = os.path.join(outroot, name)
+        print(f"=== case {name}", flush=True)
+        r = run_mppi(cfg)
+        m, stage = metrics(r["xs"], r["us"], r["cost"])
+        m["wall_s"] = r["wall"]
+        m["s_per_replan"] = r["wall"] / len(r["us"])
+        runs = {"MPPI": (r["xs"], r["us"], stage)}
+        summary[name] = {"MPPI": m}
+
+        # Replay check: open-loop replay of the applied params must reproduce the closed loop.
+        replay_ctrl = TrajectoryControl(len(r["us"]), shape=(1,), u_max=cfg["u_max"], init=r["applied"])
+        xs_rep, _ = simulate_policy(r["plant"], r["x0s"][0], lambda x, n: replay_ctrl(n), len(r["us"]))
+        summary[name]["replay_max_abs_diff"] = float(np.abs(xs_rep - r["xs"]).max())
+
+        n_steps = len(r["us"])
+        if name == "stabilize":
+            K = lqr_gain(r["sim"], np.diag([1.0, 0.1]), np.array([[0.01]]))  # same weights as the cost
+            pol = lambda x, n: jnp.clip(-(jnp.asarray(K) @ jnp.stack([jnp.arctan2(jnp.sin(x[0]), jnp.cos(x[0])), x[1]]))[0],
+                                        -cfg["u_max"], cfg["u_max"])
+            xs_l, us_l = simulate_policy(r["plant"], r["x0s"][0], pol, n_steps)
+            ml, st_l = metrics(xs_l, us_l, r["cost"])
+            runs["LQR"] = (xs_l, us_l, st_l)
+            summary[name]["LQR"] = ml
+        xs_u, us_u = simulate_policy(r["plant"], r["x0s"][0], lambda x, n: jnp.zeros(()), n_steps)
+        mu, st_u = metrics(xs_u, us_u, r["cost"])
+        runs["Uncontrolled"] = (xs_u, us_u, st_u)
+        summary[name]["Uncontrolled"] = mu
+
+        plot_case(name, cfg, runs, out)
+        plot_diagnostics(name, cfg, r["info"], out)
+        print(json.dumps(summary[name], indent=1), flush=True)
+    os.makedirs(resroot, exist_ok=True)
+    with open(os.path.join(resroot, "cases.json"), "w") as f:
+        json.dump(summary, f, indent=1)
+    return summary
+
+
+ESS_LIST = [0.003, 0.01, 0.03, 0.1, 0.3]
+GAMMA_LIST = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0]
+N_LIST = [64, 256, 1024, 4096]
+ITER_LIST = [1, 2, 3, 5]
+SEEDS = (0, 1, 2, 3, 4)
+
+
+def sweep_part(part, case, resroot):
+    """part: 'gamma=<g>' (ess sweep at that gamma), 'N' or 'iter' (at the case defaults)."""
+    cfg = CASES[case]
+    if part.startswith("gamma="):
+        g = float(part.split("=")[1])
+        grid = [dict(ess_frac=e, gamma=g) for e in ESS_LIST]
+    elif part == "N":
+        grid = [dict(n_samples=N) for N in N_LIST]
+    elif part == "iter":
+        grid = [dict(n_iter=k) for k in ITER_LIST]
+    else:
+        raise ValueError(part)
+    rows = []
+    for over in grid:
+        run_mppi(cfg, seed=0, **{**over, "T": 0.5})             # compile outside the timing
+        for s in SEEDS:
+            r = run_mppi(cfg, seed=s, **over)
+            m, _ = metrics(r["xs"], r["us"], r["cost"])
+            full = {k: cfg[k] for k in ("ess_frac", "gamma", "n_samples", "n_iter")}
+            rows.append(dict(full, **over, seed=s, J=m["J"], settle=m["settle_time"],
+                             s_per_replan=r["wall"] / len(r["us"])))
+        d = os.path.join(resroot, "sweep")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, f"{case}_{part}.json"), "w") as f:   # incremental save
+            json.dump(rows, f, indent=1)
+        sel = rows[-len(SEEDS):]
+        print(f"[sweep {case} {part}] {over}: J={np.mean([r['J'] for r in sel]):.4f} "
+              f"success={sum(np.isfinite(r['settle']) for r in sel)}/{len(SEEDS)} "
+              f"s/replan={np.mean([r['s_per_replan'] for r in sel]):.4f}", flush=True)
+
+
+def sweep_plot(case, outroot, resroot):
+    d = os.path.join(resroot, "sweep")
+    load = lambda name: json.load(open(os.path.join(d, name))) if os.path.exists(os.path.join(d, name)) else []
+    # exact per-part files (a glob on f"{case}_*" would also match e.g. "swingup_angle_*")
+    gamma_rows = sum((load(f"{case}_gamma={g:g}.json") for g in GAMMA_LIST), [])
+    part_rows = {"n_samples": load(f"{case}_N.json"), "n_iter": load(f"{case}_iter.json")}
+    if not gamma_rows and not any(part_rows.values()):
+        return
+    cfg = CASES[case]
+    out = os.path.join(outroot, "sweep")
+    os.makedirs(out, exist_ok=True)
+    J = np.full((len(ESS_LIST), len(GAMMA_LIST)), np.nan)
+    S = np.full_like(J, np.nan)
+    for i, e in enumerate(ESS_LIST):
+        for j, g in enumerate(GAMMA_LIST):
+            sel = [r for r in gamma_rows if np.isclose(r["ess_frac"], e) and np.isclose(r["gamma"], g)]
+            if sel:
+                J[i, j] = np.mean([r["J"] for r in sel])
+                S[i, j] = np.mean([np.isfinite(r["settle"]) for r in sel])
+    fig, ax = plt.subplots(1, 2, figsize=(12, 4.2))
+    for a, M, cmap, lab, fmt in ((ax[0], J, "Blues", "closed-loop mean stage cost J", "{:.2f}"),
+                                 (ax[1], S, "Blues", "success rate (settled upright)", "{:.0%}")):
+        im = a.imshow(M, cmap=cmap, origin="lower", aspect="auto")
+        a.set_xticks(range(len(GAMMA_LIST)), [f"{g:g}" for g in GAMMA_LIST])
+        a.set_yticks(range(len(ESS_LIST)), [f"{e:g}" for e in ESS_LIST])
+        a.set_xlabel(r"noise colour $\gamma$ (0 = white)"), a.set_ylabel("target ESS / N")
+        a.grid(False)
+        thr = np.nanmean(M)
+        for i in range(M.shape[0]):
+            for j in range(M.shape[1]):
+                if np.isfinite(M[i, j]):
+                    a.text(j, i, fmt.format(M[i, j]), ha="center", va="center", fontsize=8,
+                           color="white" if M[i, j] > thr else "#0b0b0b")
+        fig.colorbar(im, ax=a, label=lab)
+    fig.suptitle(f"{case}: temperature target vs noise colour ({len(SEEDS)} seeds, "
+                 f"N={cfg['n_samples']}, n_iter={cfg['n_iter']})")
+    fig.savefig(os.path.join(out, f"{case}_ess_gamma.png"))
+    plt.close(fig)
+
+    fig, ax = plt.subplots(1, 3, figsize=(14, 3.8))
+    for key, lst, a, lab in (("n_samples", N_LIST, ax[0], "samples N"), ("n_iter", ITER_LIST, ax[1], "iterations per replan")):
+        sel = part_rows[key]
+        xs = [v for v in lst if any(r[key] == v for r in sel)]
+        if not xs:
+            continue
+        for v in xs:
+            Js = [r["J"] for r in sel if r[key] == v]
+            a.plot([v] * len(Js), Js, "o", ms=4, color="#86b6ef")
+        means = [np.mean([r["J"] for r in sel if r[key] == v]) for v in xs]
+        succ = [np.mean([np.isfinite(r["settle"]) for r in sel if r[key] == v]) for v in xs]
+        a.plot(xs, means, "-", color=ENTITY["MPPI"], label="mean over seeds")
+        for v, mu, sc in zip(xs, means, succ):
+            a.annotate(f"{sc:.0%}", (v, mu), textcoords="offset points", xytext=(4, 6), fontsize=8, color=INK2)
+        a.set_xscale("log" if key == "n_samples" else "linear")
+        a.set_xlabel(lab), a.set_ylabel("closed-loop J"), a.legend()
+        a.set_title(f"J vs {lab} (labels: success rate)")
+        if key == "n_samples":
+            ax[2].plot(xs, [1e3 * np.mean([r["s_per_replan"] for r in sel if r[key] == v]) for v in xs],
+                       "o-", color=ENTITY["MPPI"])
+            ax[2].set_xscale("log"), ax[2].set_xlabel("samples N"), ax[2].set_ylabel("ms / replan")
+            ax[2].set_title(f"Wall time per replan (CPU, n_iter={cfg['n_iter']}, H={cfg['horizon']})")
+    fig.suptitle(f"{case}: sample count and iterations (gamma={cfg['gamma']:g}, ESS/N={cfg['ess_frac']:g})")
+    fig.savefig(os.path.join(out, f"{case}_samples_iters.png"))
+    plt.close(fig)
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--cases", default="stabilize,swingup_angle,swingup,track,mismatch")
+    ap.add_argument("--sweep-part", default=None, help="gamma=<g> | N | iter")
+    ap.add_argument("--sweep-cases", default="swingup,swingup_angle")
+    ap.add_argument("--sweep-plot", action="store_true")
+    ap.add_argument("--out", default="plots/pendulum")
+    ap.add_argument("--results", default="results/pendulum")
+    args = ap.parse_args()
+    print(jax.devices(), flush=True)
+    if args.sweep_part:
+        for c in args.sweep_cases.split(","):
+            sweep_part(args.sweep_part, c, args.results)
+    if args.cases:
+        run_cases(args.cases.split(","), args.out, args.results)
+    if args.sweep_plot:
+        for c in args.sweep_cases.split(","):
+            sweep_plot(c, args.out, args.results)

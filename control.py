@@ -4,16 +4,51 @@ import jax
 import jax.numpy as jnp
 import jax.nn as jnn
 import equinox as eqx
-import scipy
 from typing import Optional, Tuple
 
 
+class TrajectoryControl(eqx.Module):
+    """
+    Open-loop actuation trajectory u_n = params[n], box-constrained to [-u_max, u_max].
+    Satisfies the MPPI controller interface (see mppi_optimizer.py).
+    """
+    u_max: Optional[float] = eqx.field(static=True)
+    _params: jax.Array
+
+    def __init__(self, trajectory, shape=(1,), u_max=None, *, init=None):
+        self.u_max = None if u_max is None else float(u_max)
+        self._params = jnp.zeros((int(trajectory),) + tuple(shape)) if init is None else jnp.asarray(init)
+
+    @property
+    def params(self):
+        return self._params
+
+    def project(self, params):
+        # Idempotent: project(project(p)) == project(p)
+        if self.u_max is None:
+            return params
+        return jnp.clip(params, -self.u_max, self.u_max)
+
+    def __call__(self, n, params=None):
+        params = self._params if params is None else params
+        return self.project(params[n])
+
+
 class FourierModeActuator(eqx.Module):
+    """
+    External field built from the low Fourier modes {1..n_modes_space}^dim (rfftn layout,
+    Hermitian symmetry enforced), one independent spectrum per field component.
+
+    Raw parameters (per time step): (out_size, dim) with out_size = 2*n_modes [+1 if DC]
+    ordered as [DC?, Re(modes), Im(modes)]. Each coefficient is box-constrained to
+    [-u_max, u_max] by ``project`` (idempotent), which MPPI applies to its samples;
+    ``__call__`` applies it again, which is a no-op on feasible parameters.
+    """
     # -------------------------
     # Static hyperparameters
     # -------------------------
     dim: int = eqx.field(static=True)
-    boxsize: jax.Array #= eqx.field(static=True)
+    boxsize: jax.Array
     N_mesh: Tuple[int, ...] = eqx.field(static=True)
 
     n_modes_space: int = eqx.field(static=True)
@@ -27,12 +62,12 @@ class FourierModeActuator(eqx.Module):
     # -------------------------
     # Precomputed index helpers
     # -------------------------
-    idx: jax.Array #= eqx.field(static=True)       # (n_out_modes, dim) int32
-    idx_conj: jax.Array #= eqx.field(static=True)  # (n_out_modes, dim) int32
-    has_conj_partner: jax.Array #= eqx.field(static=True)  # (n_out_modes,) bool
+    idx: jax.Array               # (n_out_modes, dim) int32
+    idx_conj: jax.Array          # (n_out_modes, dim) int32
+    has_conj_partner: jax.Array  # (n_out_modes,) bool
 
     # -------------------------
-    # Learnable / leaf params
+    # Raw parameters
     # -------------------------
     _params: jax.Array
 
@@ -48,11 +83,11 @@ class FourierModeActuator(eqx.Module):
             trajectory=0,
             u_max=0.5,
             *,
-            key,
+            key=None,
         ):
         self.dim = int(dim)
         self.N_mesh = tuple(int(x) for x in N_mesh)
-        self.boxsize = boxsize
+        self.boxsize = jnp.asarray(boxsize)
         self.include_dc = bool(include_dc)
         self.closed_loop = bool(closed_loop)
         self.zero = bool(zero)
@@ -60,116 +95,77 @@ class FourierModeActuator(eqx.Module):
 
         if self.dim != len(self.N_mesh):
             raise ValueError(f"dim={self.dim} must match len(N_mesh)={len(self.N_mesh)}")
-        if self.dim != len(self.boxsize):
-            raise ValueError(f"dim={self.dim} must match len(boxsize)={len(self.boxsize)}")
-        
-        # -------------------------
-        # Precompute mode index sets
-        # -------------------------
-        # We control/use ONLY "non-DC low modes" as a tensor product:
-        #   {1,...,n_modes}^dim  (size n_modes^dim)
-        def _cart_prod_1_to_n(n):
-            return list(itertools.product(range(1, n + 1), repeat=self.dim))
+        if self.dim != self.boxsize.size:
+            raise ValueError(f"dim={self.dim} must match len(boxsize)={self.boxsize.size}")
 
-        mode_list = _cart_prod_1_to_n(self.n_modes_space)
+        # Controlled modes: tensor product {1,...,n_modes}^dim (non-DC low modes)
+        mode_list = list(itertools.product(range(1, self.n_modes_space + 1), repeat=self.dim))
+        self.idx = jnp.array(mode_list, dtype=jnp.int32)
 
-        self.idx = jnp.array(mode_list, dtype=jnp.int32)  # (n_out^dim, dim)
-
-        # Conjugate partner indices for real nD irfftn format:
-        # For axes 0..dim-2 (full complex axes), partner is (-k) mod N.
-        # For the last axis (rfft axis), we keep k as-is (no negative stored).
+        # Conjugate partners for the full complex axes 0..dim-2 of the rfftn layout.
         if self.dim == 1:
-            # No extra symmetry needed beyond rfft axis.
             self.idx_conj = self.idx
             self.has_conj_partner = jnp.zeros((self.idx.shape[0],), dtype=bool)
         else:
-            N0 = jnp.array(self.N_mesh[:-1], dtype=jnp.int32)  # (dim-1,)
-            idx = self.idx
-            conj = idx.at[:, :-1].set(jnp.mod(-idx[:, :-1], N0))  # wrap negative
-            # If all first dim-1 components are 0, partner is same; but our idx has 1..n, so always partner != idx.
-            # Still keep a robust check:
-            same = jnp.all(conj == idx, axis=1)
+            N0 = jnp.array(self.N_mesh[:-1], dtype=jnp.int32)
+            conj = self.idx.at[:, :-1].set(jnp.mod(-self.idx[:, :-1], N0))
             self.idx_conj = conj
-            self.has_conj_partner = jnp.logical_not(same)
-        
-        # -------------------------
-        # Parameters
-        # -------------------------
-        self.u_max = u_max
-        out_size = 2 * int(self.idx.shape[0])
-        if self.include_dc:
-            out_size += 1
-        self.trajectory = trajectory
+            self.has_conj_partner = jnp.logical_not(jnp.all(conj == self.idx, axis=1))
+
+        self.u_max = float(u_max)
+        out_size = 2 * int(self.idx.shape[0]) + (1 if self.include_dc else 0)
+        self.trajectory = int(trajectory)
         if self.trajectory > 1:
-            self._params = jnp.zeros((self.trajectory,out_size,self.dim), dtype=jnp.float64)
+            self._params = jnp.zeros((self.trajectory, out_size, self.dim))
         else:
-            self._params = jnp.zeros((out_size,self.dim), dtype=jnp.float64)
-    
-    def clamp_params(self,params):
-        return self.u_max * jax.nn.tanh(params / self.u_max)
+            self._params = jnp.zeros((out_size, self.dim))
 
     @property
     def params(self):
-        return self.clamp_params(self._params)
-        
+        """Raw parameters (already feasible if produced by MPPI)."""
+        return self._params
+
+    def project(self, params):
+        """Idempotent box projection of the coefficients onto [-u_max, u_max]."""
+        return jnp.clip(params, -self.u_max, self.u_max)
+
     def _scatter_modes_with_symmetry(self, idx: jax.Array, vals: jax.Array) -> jax.Array:
-        """
-        Scatter complex vals into spec at idx AND enforce Hermitian symmetry (for real irfftn format).
-        idx: (M, dim), vals: (M,)
-        """
-        # Build empty spectrum in rfftn-format
+        """Scatter complex vals (M,) at idx (M, dim) into an rfftn-layout spectrum."""
         spec_shape = tuple(self.N_mesh[:-1]) + (self.N_mesh[-1] // 2 + 1,)
-        spec = jnp.zeros(spec_shape, dtype=jnp.complex64)
+        spec = jnp.zeros(spec_shape, dtype=vals.dtype)
         inds = tuple(idx[:, d] for d in range(self.dim))
         spec = spec.at[inds].set(vals)
-
         if self.dim > 1:
-            # Add conjugate partner along full complex axes (0..dim-2).
-            idx_conj = self.idx_conj  # (M, dim) aligned with out_idx
-            # We only call this with out_idx, so use the precomputed conj partners.
-            inds_conj = tuple(idx_conj[:, d] for d in range(self.dim))
-            # Avoid overwriting if partner == original (rare here but safe).
+            inds_conj = tuple(self.idx_conj[:, d] for d in range(self.dim))
             mask = self.has_conj_partner
             spec = spec.at[tuple(a[mask] for a in inds_conj)].set(jnp.conj(vals[mask]))
-
         return spec
-    
-    def __call__(self,n=None,params=None):
-        if self.zero:
-            return jnp.zeros(self.N_mesh, dtype=jnp.float32)
 
+    def __call__(self, n=None, params=None):
+        """Real-space field of shape (*N_mesh, dim) for local step n."""
+        if self.zero:
+            return jnp.zeros(self.N_mesh + (self.dim,))
         if self.closed_loop:
             raise NotImplementedError("Closed loop control has not yet been implemented")
-        
-        modes = params
-        if modes is None:
-            modes = self.params
+
+        modes = self._params if params is None else params
         if self.trajectory > 1:
             if n is None:
                 raise ValueError("You must provide n if trajectory > 1")
-            modes = modes[n.astype(int)]
+            modes = modes[jnp.asarray(n).astype(int)]
+        modes = self.project(modes)          # no-op for feasible params
 
         if self.include_dc:
-            modes = modes[1:,:]
-        
-        modes = self.clamp_params(modes)
+            dc, modes = modes[0], modes[1:]  # (dim,), (2*n_modes, dim)
 
         n_modes = self.idx.shape[0]
-        u_re = modes[:n_modes,:]
-        u_im = modes[n_modes:,:]
-        modes_complex = (u_re + 1j * u_im).astype(jnp.complex64)
-
-        # Optional magnitude clipping (in complex plane)
-        # TODO: Implement with sigmoid
-
-        spec = jax.vmap(self._scatter_modes_with_symmetry, in_axes=(None,-1), out_axes=-1)(self.idx, modes_complex)
-
+        modes_complex = jax.lax.complex(modes[:n_modes], modes[n_modes:])  # (n_modes, dim)
+        spec = jax.vmap(self._scatter_modes_with_symmetry, in_axes=(None, -1), out_axes=-1)(
+            self.idx, modes_complex)
         if self.include_dc:
-            spec = spec.at[(0,) * self.dim,:].set(jnp.array(modes[0], dtype=jnp.complex64))
+            spec = spec.at[(0,) * self.dim].set(dc.astype(spec.dtype))
 
-        # Back to real space on the full grid
-        E_ext = jnp.fft.irfftn(spec, s=self.N_mesh, axes=tuple(i for i in range(self.dim)), norm="ortho").real.astype(jnp.float64)
-        return E_ext
+        return jnp.fft.irfftn(spec, s=self.N_mesh, axes=tuple(range(self.dim)), norm="ortho")
 
     # -----------------------
     # Save / Load
@@ -181,15 +177,11 @@ class FourierModeActuator(eqx.Module):
                 "closed_loop": bool(self.closed_loop),
                 "dim": int(self.dim),
                 "N_mesh": list(map(int, self.N_mesh)),
-                # boxsize might be float or array/tuple; store a JSON-friendly representation
-                "boxsize": (
-                    float(self.boxsize)
-                    if jnp.ndim(self.boxsize) == 0
-                    else list(map(float, jnp.asarray(self.boxsize).tolist()))
-                ),
+                "boxsize": list(map(float, jnp.atleast_1d(self.boxsize).tolist())),
                 "n_modes_space": int(self.n_modes_space),
                 "include_dc": bool(self.include_dc),
                 "trajectory": int(self.trajectory),
+                "u_max": float(self.u_max),
             }
             f.write((json.dumps(hyperparams) + "\n").encode())
             eqx.tree_serialise_leaves(f, self)
@@ -198,27 +190,16 @@ class FourierModeActuator(eqx.Module):
     def load_model(cls, filename: str):
         with open(filename, "rb") as f:
             hyperparams = json.loads(f.readline().decode())
-
-            N_mesh = tuple(hyperparams["N_mesh"])
-            dim = int(hyperparams.get("dim", len(N_mesh)))
-
-            boxsize = hyperparams.get("boxsize", 1.0)
-            # If stored as list, keep it as an array; else float.
-            if isinstance(boxsize, list):
-                boxsize = jnp.array(boxsize, dtype=jnp.float32)
-            else:
-                boxsize = float(boxsize)
-
             model = cls(
-                dim=dim,
-                N_mesh=N_mesh,
-                boxsize=boxsize,
+                dim=int(hyperparams["dim"]),
+                N_mesh=tuple(hyperparams["N_mesh"]),
+                boxsize=jnp.array(hyperparams["boxsize"]),
                 include_dc=hyperparams.get("include_dc", False),
                 zero=hyperparams.get("zero", False),
-                closed_loop=hyperparams.get("closed_loop", True),
+                closed_loop=hyperparams.get("closed_loop", False),
                 n_modes_space=hyperparams.get("n_modes_space", 4),
-                trajectory=hyperparams.get("trajectory",0),
-                key=jax.random.PRNGKey(0),  # overwritten by deserialised leaves
+                trajectory=hyperparams.get("trajectory", 0),
+                u_max=hyperparams.get("u_max", 0.5),
             )
             return eqx.tree_deserialise_leaves(f, model)
 

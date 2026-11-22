@@ -1,80 +1,227 @@
+"""
+Receding-horizon MPPI control of the 1D1V two-stream instability.
+
+The plant and the planner are the same PIC model; MPPI plans from the exact plant state
+(full-information / perfect-model setting). Samples are sharded over all visible GPUs.
+The uncontrolled baseline is integrated from the same initial state with the same step
+function. All plots are made from the recorded closed-loop states (no open-loop replay).
+
+Example:  python main_mppi.py --t-total 20 --out results/pic/run1
+"""
+import argparse
 import json
-import math
-import matplotlib as mpl
-import matplotlib.pyplot as plt
-from sim_config import ConfigSet
-import jax
-import jax.numpy as jnp
-import equinox as eqx
-from pic_control import PICSimulation
-from plotting import make_plots, plot_pde_solution, plot_mode_diagnostics
-import matplotlib.pyplot as plt
-from utils import timer, _block_until_ready_pytree
-from control import FourierModeActuator
-from mppi_optimizer import MPPI
-
-jax.config.update('jax_enable_x64', True)
-
 import os
-os.environ["XLA_PYTHON_CLIENT_PREALLOCATE"] = "false"
-os.environ["XLA_PYTHON_CLIENT_ALLOCATOR"] = "platform"
-#os.environ["CUDA_VISIBLE_DEVICES"] = "1"
-#os.environ["TF_GPU_ALLOCATOR"] = "cuda_malloc_async"
+import time
 
-print(jax.devices())
+# XLA allocator settings must be in place before JAX initialises its backend.
+# Default BFC allocator with a large preallocated pool (the previous "platform" allocator
+# disables caching and calls cudaMalloc/cudaFree for every buffer, which is slow).
+os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "true")
+os.environ.setdefault("XLA_PYTHON_CLIENT_MEM_FRACTION", "0.90")
 
-sim_type = "1d1v"
+ap = argparse.ArgumentParser()
+ap.add_argument("--sim-type", default="1d1v")
+ap.add_argument("--t-total", type=float, default=20.0, help="closed-loop duration")
+ap.add_argument("--horizon-time", type=float, default=5.0)
+ap.add_argument("--n-samples", type=int, default=2048)
+ap.add_argument("--n-iter", type=int, default=2)
+ap.add_argument("--n-apply", type=int, default=1)
+ap.add_argument("--sigma", type=float, default=0.15)
+ap.add_argument("--gamma", type=float, default=2.0)
+ap.add_argument("--ess-frac", type=float, default=0.1)
+ap.add_argument("--u-max", type=float, default=0.5)
+ap.add_argument("--n-modes", type=int, default=4, help="actuated modes 1..n")
+ap.add_argument("--cost-modes", default="1,2,3,4")
+ap.add_argument("--control-weight", type=float, default=0.05)
+ap.add_argument("--terminal-weight", type=float, default=1.0)
+ap.add_argument("--warmup-plans", type=int, default=5, help="extra plans at t=0 (cold start)")
+ap.add_argument("--chunk", type=int, default=20, help="replans per jitted chunk / checkpoint")
+ap.add_argument("--sample-batch-size", type=int, default=None)
+ap.add_argument("--seed", type=int, default=42)
+ap.add_argument("--x64", action="store_true", help="float64 (default float32)")
+ap.add_argument("--no-shard", action="store_true")
+ap.add_argument("--no-anim", action="store_true", help="skip phase-space animations")
+ap.add_argument("--out", default="results/pic/run")
+args = ap.parse_args()
 
-with open("params.json", "r") as f:
-    raw = json.load(f)
+import jax
+if args.x64:
+    jax.config.update("jax_enable_x64", True)
+import jax.numpy as jnp
+import numpy as np
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
 
-cfgs = ConfigSet.from_dict(raw)
-params = cfgs[sim_type]
+from sim_config import ConfigSet
+from pic_control import PICSimulation
+from control import FourierModeActuator
+from costs import ModeEnergyCost
+from mppi_optimizer import MPPI
+from linear_theory import unstable_modes
+import plotting
+import plot_style
+from plot_style import ENTITY, INK2
 
-def running_loss(y):
-    return None
+plot_style.apply()
 
-def terminal_loss(y):
-    return None
 
-t0 = 0
-t1 = 5.0
+def record_posvel(x):
+    return (x[0], x[1])
 
-#key = jax.random.key(0)
-# Start closer to instability onset so we can "see it" in projected trajectories
 
-pic = PICSimulation(params.dim, params.boxsize, params.N_particles, params.N_mesh, params.n0, params.vb, params.vth, params.dt, t1, t0=0, higher_moments=False)
+def main():
+    os.makedirs(args.out, exist_ok=True)
+    devices = jax.devices()
+    print(f"devices: {devices}", flush=True)
+    mesh = None
+    if len(devices) > 1 and not args.no_shard:
+        # Auto axis type: shard_map reshards its inputs (JAX >= 0.7 defaults to Explicit)
+        mesh = jax.make_mesh((len(devices),), ("samples",),
+                             axis_types=(jax.sharding.AxisType.Auto,))
+    with open("params.json") as f:
+        p = ConfigSet.from_dict(json.load(f))[args.sim_type]
 
-dt = params.dt
-n_steps = int(jnp.floor((t1-t0) / dt))
+    dt = p.dt
+    horizon = int(round(args.horizon_time / dt))
+    n_total = int(round(args.t_total / dt))
+    n_replans = n_total // args.n_apply
+    n_total = n_replans * args.n_apply
+    sim = PICSimulation(p.dim, p.boxsize, p.N_particles, p.N_mesh, p.n0, p.vb, p.vth, dt,
+                        args.horizon_time)
 
-key_ctrl = jax.random.key(0)
-control = FourierModeActuator(params.dim, params.N_mesh, params.boxsize, n_modes_space=4, trajectory=n_steps, key=key_ctrl)
+    theory = unstable_modes(p.boxsize[0], p.n0, p.vb, p.vth) if p.dim == 1 else []
+    for m, k, g, wr in theory:
+        print(f"linear theory: m={m} k={k:.3f} gamma={g:.4f} omega_r={wr:.3f}", flush=True)
 
-time_hor = 20.0
-T_hor = int(time_hor/dt)
-key = jax.random.key(42)
-y0 = pic.create_y0_inner(key,control=control)
-y0_red = (y0[0],y0[1],y0[2])
-y0s = jnp.array([y0_red])
-mppi = MPPI(T_hor=T_hor,N_iter=10,N_traj=5000,running_loss=running_loss,terminal_loss=terminal_loss,lam=0.02,sigma=0.3,gamma=5.0)
+    cost_modes = [int(m) for m in args.cost_modes.split(",")]
+    cost = ModeEnergyCost(sim, cost_modes, control_weight=args.control_weight,
+                          terminal_weight=args.terminal_weight)
+    control = FourierModeActuator(p.dim, p.N_mesh, p.boxsize, n_modes_space=args.n_modes,
+                                  trajectory=horizon, u_max=args.u_max)
+    mppi = MPPI(horizon=horizon, n_samples=args.n_samples, n_iter=args.n_iter, n_apply=args.n_apply,
+                running_cost=cost.running, terminal_cost=cost.terminal, sigma=args.sigma,
+                gamma=args.gamma, ess_frac=args.ess_frac, sample_batch_size=args.sample_batch_size,
+                mesh=mesh)
+    cfg = dict(vars(args), horizon=horizon, n_total=n_total, n_replans=n_replans,
+               dtype=str(jnp.result_type(float)), devices=[str(d) for d in devices],
+               theory=[dict(m=m, k=k, gamma=g) for m, k, g, _ in theory])
+    with open(os.path.join(args.out, "config.json"), "w") as f:
+        json.dump(cfg, f, indent=1)
 
-states, losses, control_final, control_opt = mppi.optimize(sim=pic,control=control,n_ics=0,y0s=y0s,key=jax.random.key(0))
+    x0 = sim.create_y0(jax.random.key(args.seed))
+    x0s = jax.tree.map(lambda a: a[None], x0)
 
-t1 = time_hor
+    def checkpoint(done, out):
+        info = jax.tree.map(lambda *a: np.concatenate(a), *out["info"])
+        applied = np.concatenate(out["applied_params"])
+        np.savez(os.path.join(args.out, "checkpoint.npz"), applied_params=applied, done=done,
+                 **{f"info_{k}": v for k, v in info.items()})
 
-pic = PICSimulation(params.dim, params.boxsize, params.N_particles, params.N_mesh, params.n0, params.vb, params.vth, params.dt, t1, t0=0, higher_moments=True)
+    t0 = time.perf_counter()
+    res = mppi.run(sim, control, x0s, n_replans, key=jax.random.key(0), chunk=args.chunk,
+                   record_fn=record_posvel, callback=checkpoint, warmup_plans=args.warmup_plans)
+    t_mpc = time.perf_counter() - t0
+    print(f"MPC wall time {t_mpc:.1f}s ({t_mpc / n_replans:.3f}s per replan)", flush=True)
 
-y0_test = (y0[0],y0[1],y0[2],y0[3],y0[4],jnp.zeros((400,3)))
+    # Uncontrolled baseline: same initial state, same step function.
+    _, (pos_u, vel_u) = sim.rollout(x0, None, n_steps=n_total)
 
-pic = pic.run_simulation(y0_test,control=control_opt)
+    # Histories including the initial state (t = 0).
+    pos_c = np.concatenate([np.asarray(x0[0])[None], res["records"][0][:, 0]])
+    vel_c = np.concatenate([np.asarray(x0[1])[None], res["records"][1][:, 0]])
+    E_ext = np.concatenate([np.zeros((1,) + res["actuations"].shape[1:], res["actuations"].dtype),
+                            res["actuations"]])
+    pos_u = np.concatenate([np.asarray(x0[0])[None], np.asarray(pos_u)])
+    vel_u = np.concatenate([np.asarray(x0[1])[None], np.asarray(vel_u)])
+    pic_c = sim.with_history(jnp.asarray(pos_c), jnp.asarray(vel_c), jnp.asarray(E_ext))
+    pic_u = sim.with_history(jnp.asarray(pos_u), jnp.asarray(vel_u), jnp.zeros_like(E_ext))
+    ts = np.asarray(pic_c.ts)
 
-make_plots(pic,f"plots/1d1v/mppi_color_5",plot_Eext=True)
+    # Diagnostics: field energy in the cost modes / each mode, total field & external energy
+    def energies(pic):
+        rho = np.asarray(pic.rho)
+        Wm = np.asarray(jax.vmap(cost.mode_energy)(jnp.asarray(rho)))
+        per_mode = {m: np.asarray(jax.vmap(ModeEnergyCost(sim, [m]).mode_energy)(jnp.asarray(rho)))
+                    for m in range(1, 7)}
+        Wtot = 0.5 * float(jnp.prod(sim.dx)) * np.sum(np.asarray(pic.E_field) ** 2, axis=(1, 2))
+        Wext = 0.5 * float(jnp.prod(sim.dx)) * np.sum(np.asarray(pic.E_ext) ** 2, axis=(1, 2))
+        return Wm, per_mode, Wtot, Wext
 
-pic = PICSimulation(params.dim, params.boxsize, params.N_particles, params.N_mesh, params.n0, params.vb, params.vth, params.dt, t1, t0=0, higher_moments=True)
+    Wm_c, pm_c, Wt_c, We_c = energies(pic_c)
+    Wm_u, pm_u, Wt_u, _ = energies(pic_u)
+    info = res["info"]
+    summary = dict(
+        mpc_wall_s=t_mpc, s_per_replan=t_mpc / n_replans,
+        W_cost_modes_final=dict(mppi=float(Wm_c[-1]), uncontrolled=float(Wm_u[-1])),
+        W_field_final=dict(mppi=float(Wt_c[-1]), uncontrolled=float(Wt_u[-1])),
+        W_field_max=dict(mppi=float(Wt_c.max()), uncontrolled=float(Wt_u.max())),
+        W_cost_modes_mean=dict(mppi=float(Wm_c.mean()), uncontrolled=float(Wm_u.mean())),
+        W_ext_mean=float(We_c.mean()), max_abs_E_ext=float(np.abs(E_ext).max()),
+        ess_mean=float(info["ess"].mean()),
+    )
+    print(json.dumps(summary, indent=1), flush=True)
+    with open(os.path.join(args.out, "summary.json"), "w") as f:
+        json.dump(summary, f, indent=1)
+    np.savez(os.path.join(args.out, "results.npz"), ts=ts, applied_params=res["applied_params"],
+             E_ext=E_ext, rho_mppi=np.asarray(pic_c.rho), rho_unc=np.asarray(pic_u.rho),
+             W_modes_mppi=Wm_c, W_modes_unc=Wm_u, W_field_mppi=Wt_c, W_field_unc=Wt_u, W_ext=We_c,
+             **{f"info_{k}": v for k, v in info.items()})
 
-y0_test = (y0[0],y0[1],y0[2],y0[3],None,jnp.zeros((400,3)))
+    # ---- comparison plots
+    fig, ax = plt.subplots(2, 1, figsize=(8, 7), sharex=True)
+    ax[0].semilogy(ts, Wt_u, color=ENTITY["Uncontrolled"], label="Uncontrolled: total field")
+    ax[0].semilogy(ts, Wt_c, color=ENTITY["MPPI"], label="MPPI: total field")
+    ax[0].semilogy(ts, Wm_u, color=ENTITY["Uncontrolled"], ls="--", label=f"Uncontrolled: modes {args.cost_modes}")
+    ax[0].semilogy(ts, Wm_c, color=ENTITY["MPPI"], ls="--", label=f"MPPI: modes {args.cost_modes}")
+    ax[0].semilogy(ts[1:], np.maximum(We_c[1:], 1e-12), color=ENTITY["LQR"], lw=1, label="MPPI: external field")
+    if theory:
+        g1 = theory[0][2]
+        i0 = int(len(ts) * 0.25)
+        ax[0].semilogy(ts, Wm_u[i0] * np.exp(2 * g1 * (ts - ts[i0])), ls=":", color=INK2, lw=1,
+                       label=fr"linear theory $e^{{2\gamma_1 t}}$, $\gamma_1$={g1:.3f}")
+    ax[0].set_ylim(max(1e-8, min(Wm_c.min(), Wm_u.min()) / 3), 3 * max(Wt_u.max(), Wt_c.max()))
+    ax[0].set_ylabel(r"electrostatic energy $\frac{1}{2}\int E^2 dx$")
+    ax[0].legend(fontsize=8, ncol=2)
+    ax[0].set_title("Two-stream instability: MPPI vs uncontrolled (same initial state)")
+    for m, col in zip(range(1, 5), plot_style.SERIES):
+        ax[1].semilogy(ts, pm_u[m], color=col, ls="--", lw=1)
+        ax[1].semilogy(ts, pm_c[m], color=col, label=f"m={m}")
+    ax[1].set_ylabel("field energy per mode")
+    ax[1].set_xlabel(r"t ($\omega_p^{-1}$)")
+    ax[1].legend(title="solid: MPPI, dashed: uncontrolled", fontsize=8, ncol=4)
+    fig.savefig(os.path.join(args.out, "energy_comparison.png"))
+    plt.close(fig)
 
-pic = pic.run_simulation(y0_test,control=None)
+    tr = np.arange(n_replans) * args.n_apply * dt
+    fig, ax = plt.subplots(3, 1, figsize=(8, 7), sharex=True)
+    ax[0].plot(tr, info["ess"] / args.n_samples, color=ENTITY["MPPI"])
+    ax[0].axhline(args.ess_frac, ls="--", lw=1, color=INK2)
+    ax[0].set_ylabel("ESS / N"), ax[0].set_ylim(0, max(0.3, 1.5 * args.ess_frac))
+    ax[1].semilogy(tr, info["lam"], color=ENTITY["MPPI"])
+    ax[1].set_ylabel(r"temperature $\lambda$")
+    ax[2].semilogy(tr, info["cost_mean"], color="#86b6ef", label="sample mean")
+    ax[2].semilogy(tr, info["cost_nominal"], ls=":", lw=1, color=ENTITY["MPPI"], label="nominal (before update)")
+    ax[2].semilogy(tr, info["cost_pred"], color=ENTITY["MPPI"], label="after update (predicted)")
+    ax[2].set_ylabel("horizon cost"), ax[2].set_xlabel(r"t ($\omega_p^{-1}$)"), ax[2].legend()
+    ax[0].set_title("MPPI diagnostics (PIC)")
+    fig.savefig(os.path.join(args.out, "mppi_diagnostics.png"))
+    plt.close(fig)
 
-make_plots(pic,f"plots/1d1v/zir",plot_Eext=False)
+    # ---- standard plotting suite
+    if args.no_anim:
+        pic_c = plotting_no_anim(pic_c)
+        pic_u = plotting_no_anim(pic_u)
+    plotting.make_plots(pic_c, os.path.join(args.out, "mppi"), plot_Eext=True)
+    plotting.make_plots(pic_u, os.path.join(args.out, "uncontrolled"), plot_Eext=False)
+    print("done", flush=True)
+
+
+def plotting_no_anim(pic):
+    import equinox as eqx
+    return eqx.tree_at(lambda s: (s.positions, s.velocities), pic, (None, None),
+                       is_leaf=lambda x: x is None)
+
+
+if __name__ == "__main__":
+    main()

@@ -130,9 +130,7 @@ def plot_diagnostics(pic,eps=1e-12,save_path=None):
     spatial_axes = tuple([i+1 for i in range(pic.dim)])
     number = cell_vol * jnp.sum(rho,axis=spatial_axes)
     momentum = pic.m * cell_vol * jnp.sum(pic.momentum,axis=spatial_axes)
-    momentum_particles = pic.m * w0 * jnp.sum(pic.velocities,axis=(1))
     kinetic = 0.5 * pic.m * cell_vol * jnp.sum(jnp.abs(pic.energy),axis=spatial_axes)
-    kinetic_particles = 0.5 * pic.m * w0 * jnp.sum(pic.velocities**2,axis=(1,2))
     potential = 0.5 * pic.eps0 * cell_vol * jnp.sum(jnp.linalg.norm(pic.E_field,axis=-1)**2,axis=spatial_axes).squeeze()
     energy = kinetic + potential
 
@@ -212,7 +210,7 @@ def plot_mode_diagnostics(
         a = field[t]
         if vector_field:
             a = jnp.sqrt(jnp.sum(a**2, axis=-1))
-        a = a.astype(jnp.float64)
+        a = a.astype(jnp.result_type(float))
         if zero_mean:
             a = a - jnp.mean(a)
         return a
@@ -222,7 +220,7 @@ def plot_mode_diagnostics(
     labels = []
     for ms in modes:
         labels.append("(" + ",".join(str(m) for m in ms) + ")")
-        c = jnp.zeros((Nt,), dtype=jnp.float64)
+        c = jnp.zeros((Nt,), dtype=jnp.result_type(float))
         for t in range(Nt):
             A = jnp.fft.fftn(get_field(t))
             c = c.at[t].set(jnp.abs(A[ms]))
@@ -251,9 +249,9 @@ def plot_mode_diagnostics(
         k = jnp.fft.fftfreq(n) * n  # integer-ish frequencies (…,-2,-1,0,1,2,…)
         grids.append(k)
     kk = jnp.meshgrid(*grids, indexing="ij")
-    k2 = jnp.zeros(N_mesh, dtype=jnp.float64)
+    k2 = jnp.zeros(N_mesh, dtype=jnp.result_type(float))
     for d in range(dim):
-        k2 = k2 + kk[d].astype(jnp.float64) ** 2
+        k2 = k2 + kk[d].astype(jnp.result_type(float)) ** 2
     kr = jnp.sqrt(k2)
 
     # Choose threshold: roughly first "shell" beyond the unit directions
@@ -261,7 +259,7 @@ def plot_mode_diagnostics(
     low_mask = (kr <= k0)
     high_mask = (kr > k0)
 
-    ratio = jnp.zeros((Nt,), dtype=jnp.float64)
+    ratio = jnp.zeros((Nt,), dtype=jnp.result_type(float))
     for t in range(Nt):
         A = jnp.fft.fftn(get_field(t))
         P = jnp.abs(A) ** 2
@@ -393,12 +391,12 @@ def make_plots(
     pde_dir = os.path.join(out_dir, "pde")
     os.makedirs(pde_dir, exist_ok=True)
 
-    rho = jnp.asarray(pic.rho, dtype=jnp.float64)
+    rho = jnp.asarray(pic.rho, dtype=jnp.result_type(float))
 
-    E_field = jnp.asarray(pic.E_field, dtype=jnp.float64)
+    E_field = jnp.asarray(pic.E_field, dtype=jnp.result_type(float))
     E_mag = jnp.sqrt(jnp.sum(E_field**2, axis=-1))  # (Nt, *N_mesh)
     if plot_Eext:
-        E_ext = jnp.asarray(pic.E_ext, dtype=jnp.float64)
+        E_ext = jnp.asarray(pic.E_ext, dtype=jnp.result_type(float))
         E_ext_mag = jnp.sqrt(jnp.sum(E_ext**2, axis=-1))  # (Nt, *N_mesh)
 
     if dim == 1:
@@ -489,6 +487,8 @@ def make_plots(
     # --- optional phase animation (only if histories exist) ---
     pos_hist = pic.positions
     vel_hist = pic.velocities
+    if pos_hist is None or vel_hist is None:
+        return out_dir
 
     pos_hist = np.asarray(pos_hist)[::frame_stride]  # (Nt', Np, dimx)
     vel_hist = np.asarray(vel_hist)[::frame_stride]  # (Nt', Np, dimv)
