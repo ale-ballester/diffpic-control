@@ -66,7 +66,12 @@ ap.add_argument("--no-elitist", action="store_true",
 ap.add_argument("--warmup-plans", type=int, default=5, help="extra plans at t=0 (cold start)")
 ap.add_argument("--chunk", type=int, default=20, help="replans per jitted chunk / checkpoint")
 ap.add_argument("--sample-batch-size", type=int, default=None)
-ap.add_argument("--seed", type=int, default=42)
+ap.add_argument("--seed", type=int, default=42, help="plant initial condition (particle sampling)")
+ap.add_argument("--eps-pos", type=float, default=1e-2,
+                help="seeded sinusoidal position perturbation, in units of dx")
+ap.add_argument("--pert-mode", type=int, default=1, help="mode number of the seeded perturbation")
+ap.add_argument("--save-phase", type=int, default=0,
+                help="save this many particles' (x, v) histories of both runs for animation")
 ap.add_argument("--x64", action="store_true", help="float64 (default float32)")
 ap.add_argument("--no-shard", action="store_true")
 ap.add_argument("--no-anim", action="store_true", help="skip phase-space animations")
@@ -155,7 +160,7 @@ def main():
     with open(os.path.join(args.out, "config.json"), "w") as f:
         json.dump(cfg, f, indent=1)
 
-    x0 = sim.create_y0(jax.random.key(args.seed))
+    x0 = sim.create_y0(jax.random.key(args.seed), eps_pos=args.eps_pos, mode=args.pert_mode)
     x0s = jax.tree.map(lambda a: a[None], x0)
 
     def checkpoint(done, out):
@@ -213,6 +218,15 @@ def main():
     print(json.dumps(summary, indent=1), flush=True)
     with open(os.path.join(args.out, "summary.json"), "w") as f:
         json.dump(summary, f, indent=1)
+    if args.save_phase:   # particle subset (beam-balanced: stride over the beam-ordered array)
+        stride = max(1, p.N_particles // args.save_phase)
+        np.savez_compressed(os.path.join(args.out, "phase.npz"), ts=ts, stride=stride,
+                            pos_mppi=pos_c[:, ::stride, 0].astype(np.float32),
+                            vel_mppi=vel_c[:, ::stride, 0].astype(np.float32),
+                            pos_unc=pos_u[:, ::stride, 0].astype(np.float32),
+                            vel_unc=vel_u[:, ::stride, 0].astype(np.float32),
+                            beam=(np.arange(p.N_particles)[::stride] >= p.N_particles // 2),
+                            boxsize=float(p.boxsize[0]))
     np.savez(os.path.join(args.out, "results.npz"), ts=ts, applied_params=res["applied_params"],
              E_ext=E_ext, rho_mppi=np.asarray(pic_c.rho), rho_unc=np.asarray(pic_u.rho),
              W_modes_mppi=Wm_c, W_modes_unc=Wm_u, W_field_mppi=Wt_c, W_field_unc=Wt_u, W_ext=We_c,

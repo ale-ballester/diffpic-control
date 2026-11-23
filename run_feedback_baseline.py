@@ -20,6 +20,8 @@ ap.add_argument("--u-max", type=float, default=0.5)
 ap.add_argument("--n-modes", type=int, default=4)
 ap.add_argument("--t-total", type=float, default=20.0)
 ap.add_argument("--seed", type=int, default=42)
+ap.add_argument("--eps-pos", type=float, default=1e-2)
+ap.add_argument("--pert-mode", type=int, default=1)
 ap.add_argument("--out", default="results/pic/feedback")
 args = ap.parse_args()
 
@@ -46,7 +48,7 @@ def main():
     N = sim.N_mesh[0]
     n_steps = int(round(args.t_total / p.dt))
     cost = ModeEnergyCost(sim, list(range(1, args.n_modes + 1)))
-    x0 = sim.create_y0(jax.random.key(args.seed))
+    x0 = sim.create_y0(jax.random.key(args.seed), eps_pos=args.eps_pos, mode=args.pert_mode)
     M = args.n_modes
     cell_vol = float(np.prod(np.asarray(sim.dx)))
 
