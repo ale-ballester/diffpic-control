@@ -165,11 +165,13 @@ class MPPI(eqx.Module):
     running_cost: Callable
     terminal_cost: Callable
     sigma_fn: Optional[Callable]                   # state-dependent multiplier of sigma(s)
+    elitist: bool = eqx.field(static=True)         # monotone acceptance of updates
+    freeze_cost_time: bool = eqx.field(static=True)  # costs see the plan start time only
 
     def __init__(self, *, horizon, n_samples, running_cost, terminal_cost, sigma,
                  gamma=0.0, ess_frac=0.1, n_iter=1, n_apply=1,
                  sample_batch_size=None, mesh=None, sigma_small=None, small_frac=0.0,
-                 sigma_fn=None):
+                 sigma_fn=None, elitist=False, freeze_cost_time=False):
         self.horizon = int(horizon)
         self.n_samples = int(n_samples)
         self.n_iter = int(n_iter)
@@ -195,6 +197,16 @@ class MPPI(eqx.Module):
         # Optional state-dependent exploration: at each replan both stds are multiplied by
         # mean_i sigma_fn(x0_i) (e.g. proportional to the current field amplitude).
         self.sigma_fn = sigma_fn
+        # Elitist acceptance: after each update, evaluate the averaged plan (one extra
+        # rollout) and keep the cheapest of {averaged plan, best sample}. Since the nominal
+        # plan is sample 0, the plan's cost from the current state never increases within a
+        # replan. Without it the ESS-normalised average adds ~sigma/sqrt(ESS) of noise per
+        # iteration even when the plan is already (near-)optimal.
+        self.elitist = bool(elitist)
+        # freeze_cost_time=True: the costs receive the plan's start index n0 for every stage,
+        # so time-varying references are held constant over the horizon (no preview; the
+        # controller reacts to reference changes only once they happen).
+        self.freeze_cost_time = bool(freeze_cost_time)
 
     # ---------------------------------------------------------------- rollouts
     def rollout_cost(self, sim, control, x0, params, n0):
@@ -203,12 +215,13 @@ class MPPI(eqx.Module):
             x, c = carry
             u = control(n, params)
             x = sim.step(x, n0 + n, u)
-            c = c + self.running_cost(sim, x, u, n0 + n + 1)
+            c = c + self.running_cost(sim, x, u, n0 if self.freeze_cost_time else n0 + n + 1)
             return (x, c), None
 
         zero = jnp.zeros((), jnp.result_type(float))
         (xH, c), _ = jax.lax.scan(body, (x0, zero), jnp.arange(self.horizon))
-        return c / self.horizon + self.terminal_cost(sim, xH, n0 + self.horizon)
+        return c / self.horizon + self.terminal_cost(
+            sim, xH, n0 if self.freeze_cost_time else n0 + self.horizon)
 
     def _costs_local(self, sim, control, x0s, samples, n0):
         """Costs of a batch of samples, averaged over the initial-condition batch x0s."""
@@ -255,6 +268,14 @@ class MPPI(eqx.Module):
         info = dict(cost_nominal=costs[0], cost_min=jnp.min(costs), cost_mean=jnp.mean(costs),
                     cost_std=jnp.std(costs), lam=lam, ess=ess,
                     sigma_scale=jnp.asarray(scale, costs.dtype))
+        if self.elitist:
+            # replicated single rollout (not sharded: 1 sample is not divisible over devices)
+            c_avg = self._costs_local(sim, control, x0s, new_params[None], n0)[0]
+            i_best = jnp.argmin(costs)
+            take_avg = c_avg <= costs[i_best]
+            new_params = jnp.where(take_avg, new_params, samples[i_best])
+            info["accepted_avg"] = take_avg.astype(costs.dtype)
+            info["cost_accepted"] = jnp.minimum(c_avg, costs[i_best])
         return new_params, info
 
     def plan(self, sim, control, x0s, params, key, n0):

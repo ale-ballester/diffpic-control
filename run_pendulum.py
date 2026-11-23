@@ -31,7 +31,7 @@ import matplotlib.pyplot as plt
 
 from mppi_optimizer import MPPI
 from control import TrajectoryControl
-from pendulum import Pendulum, PendulumCost, lqr_gain, simulate_policy
+from pendulum import Pendulum, PendulumCost, lqr_gain, simulate_policy, computed_torque_policy
 import plot_style
 from plot_style import ENTITY, INK2
 
@@ -46,15 +46,33 @@ CASES = {
                           ess_frac=0.1, n_samples=1024, n_iter=3, warmup_plans=5, cost=dict()),
     "swingup":   dict(theta0=np.pi, T=10.0, u_max=3.0, horizon=50, sigma=3.0, gamma=3.0,
                       ess_frac=0.1, n_samples=1024, n_iter=3, warmup_plans=5, cost=dict(ENERGY)),
-    # track: terminal weight 1 (a heavy terminal cost evaluated against the *future* reference
+    # track_weak (|u| <= 3 < mgL): terminal weight 1 (a heavy terminal cost evaluated against the *future* reference
     # makes the plan leave the target as soon as the horizon end crosses a switch), two-scale
     # noise (fine regulation at the targets) and a small omega penalty (pumping needs large
     # |omega|). See the track_* / swingup_* variants for the individual effects.
-    "track":     dict(theta0=np.pi, T=40.0, u_max=3.0, horizon=50, sigma=3.0, gamma=3.0,
+    "track_weak": dict(theta0=np.pi, T=40.0, u_max=3.0, horizon=50, sigma=3.0, gamma=3.0,
                       ess_frac=0.1, n_samples=1024, n_iter=3, warmup_plans=5,
                       sigma_small=0.3, small_frac=0.5,
                       cost=dict(ENERGY, ref_a=0.0, ref_b=np.pi, ref_period=20.0, w_terminal=1.0,
                                 w_omega=0.01)),
+    # Strong motor (|u| <= 40 = 4 mgL), reference flips every 2 s. Ingredients (see
+    # study_track.py): elitist acceptance (MPPI updates never worsen the plan), no terminal
+    # cost (the running cost is a mean over H stages, so w_terminal = 5 weighed the terminal
+    # state like 100 stages, evaluated against the reference at the horizon end -> early
+    # departure), quadratic wrapped angle error (2(1-cos e) is flat at e = pi), tiny omega
+    # penalty (fast flips need |omega| ~ 10), tiny torque penalty, two-scale noise.
+    # track: no preview (reference frozen over the horizon) -> reacts like a tracker;
+    # track_preview: 0.5 s preview -> anticipates switches, lowest integrated error.
+    "track":     dict(theta0=np.pi, T=16.0, u_max=40.0, horizon=20, sigma=20.0, gamma=3.0,
+                      ess_frac=0.1, n_samples=1024, n_iter=3, warmup_plans=5, elitist=True,
+                      freeze=True, sigma_small=2.0, small_frac=0.5,
+                      cost=dict(ref_a=0.0, ref_b=np.pi, ref_period=4.0, w_u=1e-4, w_terminal=0.0,
+                                w_omega=0.001, angle_cost="quad")),
+    "track_preview": dict(theta0=np.pi, T=16.0, u_max=40.0, horizon=10, sigma=20.0, gamma=3.0,
+                      ess_frac=0.1, n_samples=1024, n_iter=3, warmup_plans=5, elitist=True,
+                      sigma_small=2.0, small_frac=0.5,
+                      cost=dict(ref_a=0.0, ref_b=np.pi, ref_period=4.0, w_u=1e-4, w_terminal=0.0,
+                                w_omega=0.001, angle_cost="quad")),
     "track_orig": dict(theta0=np.pi, T=40.0, u_max=3.0, horizon=50, sigma=3.0, gamma=3.0,
                        ess_frac=0.1, n_samples=1024, n_iter=3, warmup_plans=5,
                        cost=dict(ENERGY, ref_a=0.0, ref_b=np.pi, ref_period=20.0)),
@@ -103,7 +121,8 @@ def run_mppi(cfg, seed=0, **over):
     mppi = MPPI(horizon=cfg["horizon"], n_samples=cfg["n_samples"], n_iter=cfg["n_iter"],
                 running_cost=cost.running, terminal_cost=cost.terminal,
                 sigma=cfg["sigma"], gamma=cfg["gamma"], ess_frac=cfg["ess_frac"],
-                sigma_small=cfg.get("sigma_small"), small_frac=cfg.get("small_frac", 0.0))
+                sigma_small=cfg.get("sigma_small"), small_frac=cfg.get("small_frac", 0.0),
+                elitist=cfg.get("elitist", False), freeze_cost_time=cfg.get("freeze", False))
     control = TrajectoryControl(cfg["horizon"], shape=(1,), u_max=cfg["u_max"])
     x0s = jnp.array([[cfg["theta0"], 0.0]])
     n_steps = int(round(cfg["T"] / DT))
@@ -252,7 +271,13 @@ def run_cases(names, outroot, resroot):
             ml, st_l = metrics(xs_l, us_l, r["cost"])
             runs["LQR"] = (xs_l, us_l, st_l)
             summary[name]["LQR"] = ml
-        if name.startswith(("swingup", "track", "mismatch")):
+        if cfg["u_max"] > 2 * 10.0:    # strong motor: exact-model computed-torque tracker
+            pol = computed_torque_policy(r["plant"], r["cost"], cfg["u_max"])
+            xs_c, us_c = simulate_policy(r["plant"], r["x0s"][0], pol, n_steps)
+            mc, st_c = metrics(xs_c, us_c, r["cost"])
+            runs["Computed torque"] = (xs_c, us_c, st_c)
+            summary[name]["Computed torque"] = mc
+        elif name.startswith(("swingup", "track", "mismatch")):
             K = lqr_gain(r["sim"], np.diag([1.0, 0.1]), np.array([[0.01]]))
             pol = energy_lqr_policy(r["sim"], r["cost"], K, cfg["u_max"])
             xs_e, us_e = simulate_policy(r["plant"], r["x0s"][0], pol, n_steps)
@@ -379,7 +404,7 @@ def sweep_plot(case, outroot, resroot):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--cases", default="stabilize,swingup_angle,swingup,track,mismatch")
+    ap.add_argument("--cases", default="stabilize,swingup_angle,swingup,track,track_preview,track_weak,mismatch")
     ap.add_argument("--sweep-part", default=None, help="gamma=<g> | N | iter")
     ap.add_argument("--sweep-cases", default="swingup,swingup_angle")
     ap.add_argument("--sweep-plot", action="store_true")

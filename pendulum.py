@@ -53,10 +53,11 @@ class Pendulum(eqx.Module):
 class PendulumCost(eqx.Module):
     """
     stage    = state_cost + w_u * u^2,     terminal = w_terminal * state_cost
-    state_cost = w_theta * 2(1 - cos(theta - ref(t))) + w_omega * omega^2
+    state_cost = w_theta * A(theta - ref(t)) + w_omega * omega^2
                + w_energy * ((E - E_ref) / (m g L))^2
     with E = m L^2 omega^2 / 2 + m g L cos(theta) and E_ref = m g L cos(ref) (energy of
-    resting at the reference). 2(1-cos e) is periodic and equals e^2 near e = 0. The energy
+    resting at the reference). A(e) = 2(1-cos e) (angle_cost="cos") or wrap(e)^2 ("quad");
+    both equal e^2 near e = 0, but "cos" is flat at e = pi. The energy
     term (energy shaping) rewards pumping/removing energy towards the reference orbit and
     removes the "lean" local minimum of the pure angle cost in torque-limited swing-up.
     ref(t) is a constant (ref_period=None) or a square wave ref_a (first half) / ref_b.
@@ -70,12 +71,17 @@ class PendulumCost(eqx.Module):
     ref_b: float = eqx.field(static=True)
     ref_period: float = eqx.field(static=True)
     w_energy: float = eqx.field(static=True)
+    angle_cost: str = eqx.field(static=True)
     m: float = eqx.field(static=True)
     g: float = eqx.field(static=True)
     L: float = eqx.field(static=True)
 
     def __init__(self, dt, w_theta=1.0, w_omega=0.1, w_u=0.01, w_terminal=5.0,
-                 ref_a=0.0, ref_b=0.0, ref_period=None, w_energy=0.0, m=1.0, g=10.0, L=1.0):
+                 ref_a=0.0, ref_b=0.0, ref_period=None, w_energy=0.0, m=1.0, g=10.0, L=1.0,
+                 angle_cost="cos"):
+        if angle_cost not in ("cos", "quad"):
+            raise ValueError(angle_cost)
+        self.angle_cost = angle_cost
         self.w_energy, self.m, self.g, self.L = float(w_energy), float(m), float(g), float(L)
         self.dt, self.w_theta, self.w_omega, self.w_u = float(dt), float(w_theta), float(w_omega), float(w_u)
         self.w_terminal, self.ref_a, self.ref_b = float(w_terminal), float(ref_a), float(ref_b)
@@ -88,7 +94,12 @@ class PendulumCost(eqx.Module):
 
     def state_cost(self, x, n):
         ref = self.ref(n * self.dt)
-        c = self.w_theta * 2.0 * (1.0 - jnp.cos(x[0] - ref)) + self.w_omega * x[1] ** 2
+        e = x[0] - ref
+        if self.angle_cost == "cos":     # 2(1 - cos e): periodic, flat (zero slope) at e = pi
+            c = self.w_theta * 2.0 * (1.0 - jnp.cos(e))
+        else:                            # wrap(e)^2: same near 0, steep far from the target
+            c = self.w_theta * jnp.arctan2(jnp.sin(e), jnp.cos(e)) ** 2
+        c = c + self.w_omega * x[1] ** 2
         if self.w_energy:
             mgL = self.m * self.g * self.L
             E = 0.5 * self.m * self.L ** 2 * x[1] ** 2 + mgL * jnp.cos(x[0])
@@ -121,3 +132,19 @@ def simulate_policy(sim: Pendulum, x0, policy, n_steps):
         return sim.step(x, n, u), (x, u)
     xT, (xs, us) = jax.lax.scan(body, jnp.asarray(x0), jnp.arange(n_steps))
     return np.vstack([np.asarray(xs), np.asarray(xT)[None]]), np.asarray(us)
+
+
+def computed_torque_policy(sim: Pendulum, cost, u_max, wn=10.0, zeta=1.0):
+    """
+    Feedback-linearising PD tracker using the exact model (a strong reference baseline):
+        u = I (-wn^2 e - 2 zeta wn omega) - mgL sin(theta) + b omega,  saturated at u_max,
+    with e = wrap(theta - ref(t_next)).
+    """
+    I, mgL = sim.m * sim.L ** 2, sim.m * sim.g * sim.L
+
+    def pol(x, n):
+        r = cost.ref((n + 1) * sim.dt)
+        e = jnp.arctan2(jnp.sin(x[0] - r), jnp.cos(x[0] - r))
+        u = I * (-wn ** 2 * e - 2 * zeta * wn * x[1]) - mgL * jnp.sin(x[0]) + sim.b * x[1]
+        return jnp.clip(u, -u_max, u_max)
+    return pol

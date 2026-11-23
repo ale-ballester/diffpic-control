@@ -211,6 +211,37 @@ def state_dependent_sigma():
 
 
 @test
+def elitist_updates_never_worsen_the_plan():
+    sim = Pendulum(dt=0.05)
+    cost = PendulumCost(0.05, w_u=1e-4, w_terminal=0.0, angle_cost="quad")
+    ctl = TrajectoryControl(20, (1,), u_max=40.0)
+    x0 = jnp.array([[1e-3, 0.0]])
+    kw = dict(horizon=20, n_samples=512, n_iter=10, running_cost=cost.running,
+              terminal_cost=cost.terminal, sigma=20.0, gamma=3.0)
+    c0 = float(MPPI(**kw).predicted_cost(sim, ctl, x0, ctl.params, 0))
+    for el in (True, False):
+        m = MPPI(**kw, elitist=el)
+        p, info = m.plan(sim, ctl, x0, ctl.params, jax.random.key(0), 0)
+        c = float(m.predicted_cost(sim, ctl, x0, p, 0))
+        if el:
+            assert c <= c0 + 1e-15 and np.all(np.diff(info["cost_accepted"]) <= 1e-15), (c0, c)
+    # (without elitism the noisy average typically degrades this near-optimal plan)
+
+
+@test
+def frozen_cost_time_hides_future_reference():
+    sim = Pendulum(dt=0.05)
+    cost = PendulumCost(0.05, ref_a=0.0, ref_b=np.pi, ref_period=2.0, w_terminal=0.0)
+    ctl = TrajectoryControl(20, (1,), u_max=2.0)
+    x0 = jnp.array([0.0, 0.0])
+    kw = dict(horizon=20, n_samples=16, running_cost=cost.running, terminal_cost=cost.terminal, sigma=1.0)
+    p = jnp.zeros((20, 1))
+    # plan starting at t = 0.5 s: the reference switches to pi at t = 1.0 s (inside the horizon)
+    assert float(MPPI(**kw).rollout_cost(sim, ctl, x0, p, 10)) > 1.0
+    assert float(MPPI(**kw, freeze_cost_time=True).rollout_cost(sim, ctl, x0, p, 10)) == 0.0
+
+
+@test
 def fourier_actuator_amplitude_norm():
     N, L = 64, 10.0
     act = FourierModeActuator(1, (N,), (L,), n_modes_space=3, include_dc=True, trajectory=2,
