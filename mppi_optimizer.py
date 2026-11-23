@@ -16,6 +16,10 @@ Controller ``control`` (an eqx.Module) must provide
         samples) is feasible by construction and never needs clamping again.
     control(n, params) -> u
         Actuation for local horizon step ``n`` given a parameter trajectory.
+    Feedback controllers set the class attribute ``uses_state = True`` and are called as
+    control(n, params, x) with the current state x (before the step): the parameters are
+    then a policy (e.g. feedback gains) rather than an actuation sequence. In rollouts x is
+    the planner's state; when applied to the plant, x is each plant state.
 
 Costs (callables, may be eqx.Modules / bound methods holding arrays)
     running_cost(sim, x_next, u, n_next) -> scalar   evaluated after every step
@@ -47,6 +51,24 @@ from jax.sharding import Mesh, PartitionSpec as P
 # ----------------------------------------------------------------------------------
 def identity(x):
     return x
+
+
+def _observe_batch(observe, xs):
+    """Planner states for a batch of plant states. An observe map with ``ensemble = E > 1``
+    returns E planner states per plant state; they are flattened into the batch, so MPPI
+    averages every sample's cost over all of them."""
+    xo = jax.vmap(observe)(xs)
+    E = getattr(observe, "ensemble", 1)
+    if E > 1:
+        xo = jax.tree.map(lambda a: a.reshape((-1,) + a.shape[2:]), xo)
+    return xo
+
+
+def _actuate(control, n, params, x):
+    """Actuation at local step n: feedback controllers also receive the current state."""
+    if getattr(control, "uses_state", False):
+        return control(n, params, x)
+    return control(n, params)
 
 
 def set_params(control, new_params):
@@ -142,7 +164,7 @@ def _mpc_chunk_jit(me, sim, plant, control, xs, p, key, n0, n, record_fn, observ
 
 @eqx.filter_jit
 def _observe_jit(observe, xs):
-    return jax.vmap(observe)(xs)
+    return _observe_batch(observe, xs)
 
 
 @eqx.filter_jit
@@ -167,11 +189,12 @@ class MPPI(eqx.Module):
     sigma_fn: Optional[Callable]                   # state-dependent multiplier of sigma(s)
     elitist: bool = eqx.field(static=True)         # monotone acceptance of updates
     freeze_cost_time: bool = eqx.field(static=True)  # costs see the plan start time only
+    stationary: bool = eqx.field(static=True)      # params are a time-invariant policy
 
     def __init__(self, *, horizon, n_samples, running_cost, terminal_cost, sigma,
                  gamma=0.0, ess_frac=0.1, n_iter=1, n_apply=1,
                  sample_batch_size=None, mesh=None, sigma_small=None, small_frac=0.0,
-                 sigma_fn=None, elitist=True, freeze_cost_time=False):
+                 sigma_fn=None, elitist=True, freeze_cost_time=False, stationary=False):
         self.horizon = int(horizon)
         self.n_samples = int(n_samples)
         self.n_iter = int(n_iter)
@@ -207,13 +230,17 @@ class MPPI(eqx.Module):
         # so time-varying references are held constant over the horizon (no preview; the
         # controller reacts to reference changes only once they happen).
         self.freeze_cost_time = bool(freeze_cost_time)
+        # stationary=True: the parameters are a time-invariant policy (e.g. constant feedback
+        # gains, leading dimension 1) rather than a per-step plan: they are not shifted
+        # between replans and need not have length ``horizon``.
+        self.stationary = bool(stationary)
 
     # ---------------------------------------------------------------- rollouts
     def rollout_cost(self, sim, control, x0, params, n0):
         """Cost of the parameter trajectory ``params`` starting from state x0 at step n0."""
         def body(carry, n):
             x, c = carry
-            u = control(n, params)
+            u = _actuate(control, n, params, x)
             x = sim.step(x, n0 + n, u)
             c = c + self.running_cost(sim, x, u, n0 if self.freeze_cost_time else n0 + n + 1)
             return (x, c), None
@@ -249,7 +276,7 @@ class MPPI(eqx.Module):
     # ---------------------------------------------------------------- planning
     def sample_noise(self, key, params, scale=1.0):
         """(n_samples, horizon, *param_shape): the last n_small samples use sigma_small."""
-        eps = colored_noise(key, self.n_samples, self.horizon, params.shape[1:],
+        eps = colored_noise(key, self.n_samples, params.shape[0], params.shape[1:],
                             1.0, self.gamma, params.dtype)
         scale_all = scale
         which = jnp.where(jnp.arange(self.n_samples) < self.n_samples - self.n_small, 0, 1)
@@ -302,19 +329,26 @@ class MPPI(eqx.Module):
         def replan(carry, k):
             xs, p = carry
             n_abs = n0 + k * self.n_apply
-            xo = jax.vmap(observe)(xs)
+            xo = _observe_batch(observe, xs)
             p, info = self.plan(sim, control, xo, p, jax.random.fold_in(key, k), n_abs)
             info = jax.tree.map(lambda a: a[-1], info)               # last iteration
             info["cost_pred"] = self.predicted_cost(sim, control, xo, p, n_abs)
 
             def apply(xs, j):
-                u = control(j, p)
-                xs = jax.vmap(lambda x: plant.step(x, n_abs + j, u))(xs)
+                if getattr(control, "uses_state", False):     # per-state feedback actuation
+                    u = jax.vmap(lambda x: control(j, p, x))(xs)
+                    xs = jax.vmap(lambda x, ui: plant.step(x, n_abs + j, ui))(xs, u)
+                else:
+                    u = control(j, p)
+                    xs = jax.vmap(lambda x: plant.step(x, n_abs + j, u))(xs)
                 return xs, (jax.vmap(record_fn)(xs), u)
 
             xs, (rec, us) = jax.lax.scan(apply, xs, jnp.arange(self.n_apply))
-            applied = p[:self.n_apply]
-            p = jnp.concatenate([p[self.n_apply:], jnp.repeat(p[-1:], self.n_apply, axis=0)])
+            if self.stationary:
+                applied = jnp.repeat(p[:1], self.n_apply, axis=0)
+            else:
+                applied = p[:self.n_apply]
+                p = jnp.concatenate([p[self.n_apply:], jnp.repeat(p[-1:], self.n_apply, axis=0)])
             return (xs, p), (rec, us, applied, info)
 
         (xs, params), (rec, us, applied, info) = jax.lax.scan(
@@ -332,7 +366,8 @@ class MPPI(eqx.Module):
 
         Returns a dict of host (numpy) arrays:
             records  : record_fn(x) after every plant step, shape (n_steps, n_ics, ...)
-            actuations : applied actuations u, (n_steps, ...)
+            actuations : applied actuations u, (n_steps, ...); for feedback controllers
+                (uses_state) one per initial condition, (n_steps, n_ics, ...)
             applied_params : applied raw params, (n_steps, *param_shape). Feeding these
                 to ``control`` (trajectory of length n_steps) replays exactly the
                 applied actuations (projection is idempotent).
@@ -347,7 +382,7 @@ class MPPI(eqx.Module):
         record_fn = record_fn or identity
         observe = observe or identity
         chunk = n_replans if chunk is None else int(chunk)
-        if control._params.shape[0] != self.horizon:
+        if not self.stationary and control._params.shape[0] != self.horizon:
             raise ValueError(f"control trajectory length {control._params.shape[0]} "
                              f"!= horizon {self.horizon}")
         me, sim, plant, control, x0s = replicate((self, sim, plant, control, x0s), self.mesh)

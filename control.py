@@ -5,7 +5,7 @@ import jax
 import jax.numpy as jnp
 import jax.nn as jnn
 import equinox as eqx
-from typing import Optional, Tuple
+from typing import ClassVar, Optional, Tuple
 
 
 class TrajectoryControl(eqx.Module):
@@ -221,6 +221,72 @@ class FourierModeActuator(eqx.Module):
                 norm=hyperparams.get("norm", "ortho"),
             )
             return eqx.tree_deserialise_leaves(f, model)
+
+class FeedbackModeActuator(eqx.Module):
+    """
+    Mode-wise linear feedback on the self-consistent field (1D), for MPPI over gains:
+
+        a_m(x)  = complex real-space amplitude of the self-field in mode m (from rho in x):
+                  E_self(x) = sum_m Re(a_m e^{i k_m x}) + other modes
+        c_m     = clip(-G_m(t) * a_m,  +-u_max) (Re and Im separately; same bound as
+                  FourierModeActuator(norm="amplitude"))
+        E_ext   = sum_{m=1..M} Re(c_m e^{i k_m x})
+
+    G_m(t) is complex (gain magnitude and phase shift). Parameters per horizon step:
+    (2M, 1) = [Re G_1..G_M, Im G_1..G_M], box-constrained to [-g_max, g_max] by ``project``.
+    G = 1 cancels the self-field in the actuated modes (the proportional baseline).
+    trajectory=1 gives constant gains (use with MPPI(stationary=True)).
+    Uses the PIC state convention x = (pos, vel, acc, rho).
+    """
+    uses_state: ClassVar[bool] = True
+    N: int = eqx.field(static=True)
+    n_modes: int = eqx.field(static=True)
+    u_max: float = eqx.field(static=True)
+    g_max: float = eqx.field(static=True)
+    n0: float = eqx.field(static=True)
+    q_over_eps0: float = eqx.field(static=True)
+    k: jax.Array                  # (M,) wavenumbers of modes 1..M
+    _params: jax.Array            # (trajectory, 2M, 1)
+
+    def __init__(self, sim, n_modes=4, trajectory=1, u_max=0.5, g_max=3.0, g_init=1.0):
+        if sim.dim != 1:
+            raise NotImplementedError("FeedbackModeActuator is implemented for 1D")
+        self.N = int(sim.N_mesh[0])
+        self.n_modes = int(n_modes)
+        self.u_max, self.g_max = float(u_max), float(g_max)
+        self.n0, self.q_over_eps0 = float(sim.n0), float(sim.q / sim.eps0)
+        L = float(sim.boxsize[0])
+        self.k = 2 * jnp.pi * jnp.arange(1, self.n_modes + 1) / L
+        init = jnp.zeros((2 * self.n_modes, 1)).at[:self.n_modes, 0].set(g_init)
+        self._params = jnp.tile(init[None], (int(trajectory), 1, 1))
+
+    @property
+    def params(self):
+        return self._params
+
+    def project(self, params):
+        return jnp.clip(params, -self.g_max, self.g_max)
+
+    def measure(self, rho):
+        """Complex amplitudes a_m of the self-field, m = 1..M. With the solver's convention
+        rho_charge = -q (rho - n0), phi_k = rho_charge_k / (eps0 k^2), E_k = -i k phi_k."""
+        rk = jnp.fft.rfft(rho - self.n0)[1:self.n_modes + 1]
+        Ek = 1j * self.q_over_eps0 * rk / self.k
+        return 2.0 * Ek / self.N
+
+    def __call__(self, n, params=None, x=None):
+        if x is None:
+            raise ValueError("FeedbackModeActuator needs the state x")
+        params = self._params if params is None else params
+        idx = 0 if params.shape[0] == 1 else jnp.asarray(n).astype(int)   # trajectory=1: constant gains
+        G = self.project(params[idx])[:, 0]
+        G = jax.lax.complex(G[:self.n_modes], G[self.n_modes:])
+        c = -G * self.measure(x[3])
+        c = jax.lax.complex(jnp.clip(c.real, -self.u_max, self.u_max),
+                            jnp.clip(c.imag, -self.u_max, self.u_max))
+        spec = jnp.zeros(self.N // 2 + 1, dtype=c.dtype).at[1:self.n_modes + 1].set(c * self.N / 2.0)
+        return jnp.fft.irfft(spec, n=self.N)[:, None]
+
 
 """
 class ModeFeedbackActuator(eqx.Module):

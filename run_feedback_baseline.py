@@ -74,10 +74,12 @@ def main():
     Wm0, Wt0, _ = jax.device_get(rollout(0.0))                     # g = 0: uncontrolled
     res["uncontrolled"] = dict(W_field_final=float(Wt0[-1]), W_field_max=float(Wt0.max()),
                                W_cost_modes_mean=float(Wm0.mean()))
+    series = {"ts": ts, "W_field_unc": np.asarray(Wt0), "W_modes_unc": np.asarray(Wm0)}
     fig, ax = plt.subplots(figsize=(8, 4.5))
     ax.semilogy(ts, np.asarray(Wt0), color=ENTITY["Uncontrolled"], label="Uncontrolled")
     for g, col in zip([float(s) for s in args.gains.split(",")], SERIES[0:1] + SERIES[3:]):
         Wm, Wt, We = jax.device_get(rollout(g))
+        series[f"W_field_g{g:g}"], series[f"W_modes_g{g:g}"] = np.asarray(Wt), np.asarray(Wm)
         res[f"g={g}"] = dict(W_field_final=float(Wt[-1]), W_field_max=float(Wt.max()),
                              W_cost_modes_mean=float(Wm.mean()), W_ext_mean=float(We.mean()))
         ax.semilogy(ts, Wt, color=col, label=f"feedback g={g:g}")
@@ -88,6 +90,7 @@ def main():
     fig.savefig(os.path.join(args.out, "feedback_energy.png"))
     plt.close(fig)
     json.dump(res, open(os.path.join(args.out, "summary.json"), "w"), indent=1)
+    np.savez(os.path.join(args.out, "series.npz"), **series)
     print(json.dumps(res, indent=1))
 
 

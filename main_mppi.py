@@ -7,6 +7,10 @@ The uncontrolled baseline is integrated from the same initial state with the sam
 function. All plots are made from the recorded closed-loop states (no open-loop replay).
 
 Example:  python main_mppi.py --t-total 20 --out results/pic/run1
+
+Recommended (feedback-gain MPPI; 6/6 seeds suppress the instability, ~1.9 s/replan on 4 A100s):
+    python main_mppi.py --feedback --stationary-gains --horizon-time 20 --n-samples 1024 \
+        --sigma-gain 0.5 --sigma-small 0.1 --warmup-plans 10 --gain-init 0 --planner-ensemble 4
 """
 import argparse
 import json
@@ -27,7 +31,8 @@ ap.add_argument("--n-samples", type=int, default=2048)
 ap.add_argument("--n-iter", type=int, default=2)
 ap.add_argument("--n-apply", type=int, default=1)
 ap.add_argument("--sigma", type=float, default=0.03, help="exploration std (actuator units)")
-ap.add_argument("--sigma-small", type=float, default=None, help="std of the fine sample population")
+ap.add_argument("--sigma-small", type=float, default=None,
+                help="std of the fine sample population (gain units in --feedback mode)")
 ap.add_argument("--sigma-kappa", type=float, default=None,
                 help="state-dependent exploration: sigma = clip(kappa * mode-field amplitude, "
                      "--sigma-min, --sigma-max); overrides --sigma")
@@ -39,9 +44,20 @@ ap.add_argument("--ess-frac", type=float, default=0.1)
 ap.add_argument("--u-max", type=float, default=0.5, help="max |coefficient| per mode")
 ap.add_argument("--actuator-norm", default="amplitude", choices=["amplitude", "ortho"],
                 help="amplitude: u_max is the physical field amplitude per mode component")
+ap.add_argument("--planner-ensemble", type=int, default=1,
+                help="average each sample's cost over this many disjoint planner particle subsets")
+ap.add_argument("--mppi-seed", type=int, default=0)
 ap.add_argument("--planner-particles", type=int, default=20000,
                 help="particles in the planning model (0 = same as plant)")
 ap.add_argument("--n-modes", type=int, default=4, help="actuated modes 1..n")
+ap.add_argument("--feedback", action="store_true",
+                help="MPPI over complex feedback gains per mode (FeedbackModeActuator) instead of "
+                     "open-loop mode amplitudes")
+ap.add_argument("--gain-init", type=float, default=1.0, help="initial (real) gain, feedback mode")
+ap.add_argument("--gain-max", type=float, default=3.0, help="box bound on Re/Im of the gains")
+ap.add_argument("--stationary-gains", action="store_true",
+                help="feedback mode: one constant gain set per mode (policy), not a per-step plan")
+ap.add_argument("--sigma-gain", type=float, default=0.2, help="exploration std of the gains")
 ap.add_argument("--cost-modes", default="1,2,3,4")
 ap.add_argument("--control-weight", type=float, default=0.05)
 ap.add_argument("--terminal-weight", type=float, default=1.0)
@@ -68,7 +84,7 @@ import matplotlib.pyplot as plt
 
 from sim_config import ConfigSet
 from pic_control import PICSimulation, ParticleSubsample
-from control import FourierModeActuator
+from control import FourierModeActuator, FeedbackModeActuator
 from costs import ModeEnergyCost, FieldAmplitudeSigma
 from mppi_optimizer import MPPI
 from linear_theory import unstable_modes
@@ -105,7 +121,8 @@ def main():
     n_plan = args.planner_particles or p.N_particles
     planner = PICSimulation(p.dim, p.boxsize, n_plan, p.N_mesh, p.n0, p.vb, p.vth, dt,
                             args.horizon_time)
-    observe = ParticleSubsample(planner, p.N_particles) if n_plan != p.N_particles else None
+    observe = (ParticleSubsample(planner, p.N_particles, ensemble=args.planner_ensemble)
+               if n_plan != p.N_particles else None)
     print(f"plant particles {p.N_particles}, planner particles {n_plan}", flush=True)
 
     theory = unstable_modes(p.boxsize[0], p.n0, p.vb, p.vth) if p.dim == 1 else []
@@ -115,17 +132,23 @@ def main():
     cost_modes = [int(m) for m in args.cost_modes.split(",")]
     cost = ModeEnergyCost(planner, cost_modes, control_weight=args.control_weight,
                           terminal_weight=args.terminal_weight)
-    control = FourierModeActuator(p.dim, p.N_mesh, p.boxsize, n_modes_space=args.n_modes,
-                                  trajectory=horizon, u_max=args.u_max, norm=args.actuator_norm)
+    if args.feedback:
+        control = FeedbackModeActuator(planner, n_modes=args.n_modes,
+                                       trajectory=1 if args.stationary_gains else horizon,
+                                       u_max=args.u_max, g_max=args.gain_max, g_init=args.gain_init)
+    else:
+        control = FourierModeActuator(p.dim, p.N_mesh, p.boxsize, n_modes_space=args.n_modes,
+                                      trajectory=horizon, u_max=args.u_max, norm=args.actuator_norm)
     sigma_fn = None
     if args.sigma_kappa is not None:
         sigma_fn = FieldAmplitudeSigma(cost, args.sigma_kappa, args.sigma_min, args.sigma_max)
     mppi = MPPI(horizon=horizon, n_samples=args.n_samples, n_iter=args.n_iter, n_apply=args.n_apply,
                 running_cost=cost.running, terminal_cost=cost.terminal,
-                sigma=1.0 if sigma_fn is not None else args.sigma, sigma_fn=sigma_fn,
+                sigma=(args.sigma_gain if args.feedback else
+                       (1.0 if sigma_fn is not None else args.sigma)), sigma_fn=sigma_fn,
                 gamma=args.gamma, ess_frac=args.ess_frac, sample_batch_size=args.sample_batch_size,
                 mesh=mesh, sigma_small=args.sigma_small, small_frac=args.small_frac,
-                elitist=not args.no_elitist)
+                elitist=not args.no_elitist, stationary=args.feedback and args.stationary_gains)
     cfg = dict(vars(args), horizon=horizon, planner_particles_used=n_plan, n_total=n_total, n_replans=n_replans,
                dtype=str(jnp.result_type(float)), devices=[str(d) for d in devices],
                theory=[dict(m=m, k=k, gamma=g) for m, k, g, _ in theory])
@@ -142,7 +165,7 @@ def main():
                  **{f"info_{k}": v for k, v in info.items()})
 
     t0 = time.perf_counter()
-    res = mppi.run(planner, control, x0s, n_replans, key=jax.random.key(0), chunk=args.chunk,
+    res = mppi.run(planner, control, x0s, n_replans, key=jax.random.key(args.mppi_seed), chunk=args.chunk,
                    record_fn=record_posvel, callback=checkpoint, warmup_plans=args.warmup_plans,
                    plant=sim, observe=observe)
     t_mpc = time.perf_counter() - t0
@@ -154,8 +177,8 @@ def main():
     # Histories including the initial state (t = 0).
     pos_c = np.concatenate([np.asarray(x0[0])[None], res["records"][0][:, 0]])
     vel_c = np.concatenate([np.asarray(x0[1])[None], res["records"][1][:, 0]])
-    E_ext = np.concatenate([np.zeros((1,) + res["actuations"].shape[1:], res["actuations"].dtype),
-                            res["actuations"]])
+    acts = res["actuations"][:, 0] if args.feedback else res["actuations"]   # (n, N, 1)
+    E_ext = np.concatenate([np.zeros((1,) + acts.shape[1:], acts.dtype), acts])
     pos_u = np.concatenate([np.asarray(x0[0])[None], np.asarray(pos_u)])
     vel_u = np.concatenate([np.asarray(x0[1])[None], np.asarray(vel_u)])
     pic_c = sim.with_history(jnp.asarray(pos_c), jnp.asarray(vel_c), jnp.asarray(E_ext))
@@ -222,7 +245,8 @@ def main():
 
     tr = np.arange(n_replans) * args.n_apply * dt
     fig, ax = plt.subplots(4, 1, figsize=(8, 9), sharex=True)
-    ax[3].semilogy(tr, info["sigma_scale"] * (1.0 if args.sigma_kappa is not None else args.sigma),
+    base_sigma = args.sigma_gain if args.feedback else (1.0 if args.sigma_kappa is not None else args.sigma)
+    ax[3].semilogy(tr, info["sigma_scale"] * base_sigma,
                    color=ENTITY["MPPI"])
     ax[3].set_ylabel(r"exploration $\sigma$"), ax[3].set_xlabel(r"t ($\omega_p^{-1}$)")
     ax[0].plot(tr, info["ess"] / args.n_samples, color=ENTITY["MPPI"])
@@ -237,6 +261,22 @@ def main():
     ax[0].set_title("MPPI diagnostics (PIC)")
     fig.savefig(os.path.join(args.out, "mppi_diagnostics.png"))
     plt.close(fig)
+
+    if args.feedback:   # gains chosen by MPPI (first step of each plan = applied gains)
+        G = res["applied_params"][:, :, 0]
+        M = args.n_modes
+        Gc = G[:, :M] + 1j * G[:, M:]
+        tg = np.arange(1, len(G) + 1) * dt
+        fig, ax = plt.subplots(2, 1, figsize=(8, 6), sharex=True)
+        for m, col in zip(range(M), plot_style.SERIES):
+            ax[0].plot(tg, np.abs(Gc[:, m]), color=col, label=f"m={m + 1}")
+            ax[1].plot(tg, np.degrees(np.angle(Gc[:, m])), color=col)
+        ax[0].axhline(1.0, ls=":", color=INK2, lw=1)
+        ax[0].set_ylabel(r"$|G_m|$"), ax[0].legend(ncol=M, fontsize=8)
+        ax[1].set_ylabel(r"arg $G_m$ (deg)"), ax[1].set_xlabel(r"t ($\omega_p^{-1}$)")
+        ax[0].set_title("Applied feedback gains (G = 1: cancel the self-field)")
+        fig.savefig(os.path.join(args.out, "feedback_gains.png"))
+        plt.close(fig)
 
     # ---- standard plotting suite
     if args.no_anim:

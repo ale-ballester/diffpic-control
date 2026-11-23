@@ -14,7 +14,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mppi_optimizer import MPPI, colored_noise, ess_weights
-from control import TrajectoryControl, FourierModeActuator
+from control import TrajectoryControl, FourierModeActuator, FeedbackModeActuator
 from pendulum import Pendulum, PendulumCost, simulate_policy
 from pic_control import PICSimulation
 from costs import ModeEnergyCost
@@ -239,6 +239,66 @@ def frozen_cost_time_hides_future_reference():
     # plan starting at t = 0.5 s: the reference switches to pi at t = 1.0 s (inside the horizon)
     assert float(MPPI(**kw).rollout_cost(sim, ctl, x0, p, 10)) > 1.0
     assert float(MPPI(**kw, freeze_cost_time=True).rollout_cost(sim, ctl, x0, p, 10)) == 0.0
+
+
+@test
+def feedback_actuator_measures_and_cancels():
+    sim = _small_pic()
+    x = sim.create_y0(jax.random.key(0), eps_pos=5.0)
+    E, _ = sim.poisson_solver(x[3])
+    fb = FeedbackModeActuator(sim, n_modes=3, trajectory=4, u_max=10.0, g_init=1.0)
+    a = fb.measure(x[3])
+    a_ref = 2.0 * jnp.fft.rfft(E[:, 0])[1:4] / sim.N_mesh[0]
+    assert np.allclose(a, a_ref, rtol=1e-10, atol=1e-14)
+    u = fb(2, None, x)                                          # G = 1 (unclipped)
+    tot = jnp.fft.rfft((E + u)[:, 0])
+    assert np.allclose(tot[1:4], 0.0, atol=1e-12 * float(jnp.abs(jnp.fft.rfft(E[:, 0])).max()))
+    assert np.allclose(tot[4:], jnp.fft.rfft(E[:, 0])[4:])      # other modes untouched
+    # complex gain i: response rotated by 90 degrees; clipping respected
+    p = jnp.zeros(fb.params.shape).at[:, 3:6, 0].set(1.0)       # G = i
+    assert np.allclose(jnp.fft.rfft(fb(0, p, x)[:, 0])[1:4] * 2 / sim.N_mesh[0], -1j * a, atol=1e-12)
+    small = FeedbackModeActuator(sim, n_modes=3, trajectory=1, u_max=1e-4, g_init=1.0)
+    c = jnp.fft.rfft(small(0, None, x)[:, 0])[1:4] * 2 / sim.N_mesh[0]
+    assert float(jnp.max(jnp.abs(c.real))) <= 1e-4 + 1e-12 and float(jnp.max(jnp.abs(c.imag))) <= 1e-4 + 1e-12
+
+
+@test
+def mppi_over_feedback_gains():
+    from pic_control import ParticleSubsample
+    plant = _small_pic()
+    planner = PICSimulation(1, (10.0,), 4000, (64,), 1.0, 2.4, 0.5, 0.1, 1.0)
+    obs = ParticleSubsample(planner, plant.N_particles)
+    cost = ModeEnergyCost(planner, modes=[1, 2])
+    fb = FeedbackModeActuator(planner, n_modes=2, trajectory=5, u_max=0.5, g_init=0.0)
+    mesh = jax.make_mesh((4,), ("samples",), axis_types=(jax.sharding.AxisType.Auto,))
+    x0s = jax.tree.map(lambda a: a[None], plant.create_y0(jax.random.key(0)))
+    for m in (None, mesh):
+        mp = MPPI(horizon=5, n_samples=16, running_cost=cost.running, terminal_cost=cost.terminal,
+                  sigma=0.3, gamma=2.0, mesh=m)
+        r = mp.run(planner, fb, x0s, 3, key=jax.random.key(0), plant=plant, observe=obs,
+                   verbose=False, record_fn=lambda x: x[3])
+        assert r["actuations"].shape == (3, 1, 64, 1)              # one actuation per plant state
+        assert r["applied_params"].shape == (3, 4, 1)
+        assert np.all(np.isfinite(r["info"]["cost_pred"]))
+        assert float(np.abs(r["applied_params"]).max()) <= 3.0
+    # stationary (constant) gains: 1 x (2M, 1) policy, not shifted between replans
+    fb1 = FeedbackModeActuator(planner, n_modes=2, trajectory=1, u_max=0.5, g_init=1.0)
+    ms = MPPI(horizon=5, n_samples=16, running_cost=cost.running, terminal_cost=cost.terminal,
+              sigma=0.3, stationary=True)
+    r = ms.run(planner, fb1, x0s, 3, key=jax.random.key(0), plant=plant, observe=obs,
+               verbose=False, record_fn=lambda x: x[3])
+    assert r["applied_params"].shape == (3, 4, 1) and r["final_params"].shape == (1, 4, 1)
+    assert np.allclose(r["applied_params"][-1], r["final_params"][0])
+    # planner ensemble: 2 disjoint subsets per plant state; cost = mean over the subsets
+    obs2 = ParticleSubsample(planner, plant.N_particles, ensemble=2)
+    xo = obs2(jax.tree.map(lambda a: a[0], x0s))
+    assert xo[0].shape == (2, 4000, 1) and not np.allclose(xo[0][0], xo[0][1])
+    r = ms.run(planner, fb1, x0s, 2, key=jax.random.key(0), plant=plant, observe=obs2,
+               verbose=False, record_fn=lambda x: x[3])
+    c_ens = float(ms.predicted_cost(planner, fb1, xo, r["final_params"], 0))
+    c_sep = np.mean([float(ms.predicted_cost(planner, fb1, jax.tree.map(lambda a: a[i:i + 1], xo),
+                                             r["final_params"], 0)) for i in range(2)])
+    assert np.isclose(c_ens, c_sep, rtol=1e-10)
 
 
 @test

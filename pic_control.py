@@ -297,15 +297,28 @@ class ParticleSubsample(eqx.Module):
     """
     planner: PICSimulation
     stride: int = eqx.field(static=True)
+    ensemble: int = eqx.field(static=True)
 
-    def __init__(self, planner, plant_particles):
+    def __init__(self, planner, plant_particles, ensemble=1):
         if plant_particles % planner.N_particles != 0:
             raise ValueError("planner particle count must divide the plant particle count")
         self.planner = planner
         self.stride = plant_particles // planner.N_particles
+        if not 1 <= ensemble <= self.stride:
+            raise ValueError("ensemble must be between 1 and the stride (disjoint subsets)")
+        self.ensemble = int(ensemble)
 
-    def __call__(self, x):
+    def _subset(self, x, offset):
         pos, vel, acc, _ = x
         s = self.stride
-        pos, vel, acc = pos[::s], vel[::s], acc[::s]
+        pos, vel, acc = pos[offset::s], vel[offset::s], acc[offset::s]
         return (pos, vel, acc, self.planner.cic_deposition(pos)[..., 0])
+
+    def __call__(self, x):
+        """One planner state (ensemble=1) or a stack of ``ensemble`` planner states built from
+        disjoint particle subsets (offsets 0..ensemble-1), i.e. independent shot-noise
+        realisations; MPPI then averages each sample's cost over them."""
+        if self.ensemble == 1:
+            return self._subset(x, 0)
+        subs = [self._subset(x, o) for o in range(self.ensemble)]
+        return jax.tree.map(lambda *a: jnp.stack(a), *subs)
