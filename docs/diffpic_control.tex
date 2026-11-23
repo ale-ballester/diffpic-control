@@ -1,0 +1,878 @@
+% =============================================================================
+%  diffpic-control: code & algorithm guide
+%  Build:  make -C docs      (see docs/Makefile)
+%  Keep this document in sync with the code: see Section "Keeping this document
+%  up to date" near the end.
+% =============================================================================
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[margin=2.2cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{inconsolata}
+\usepackage{microtype}
+\DisableLigatures[-]{family=tt*}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{caption}
+\usepackage{float}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage[most]{tcolorbox}
+\usepackage[ruled,vlined,linesnumbered]{algorithm2e}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,shapes.misc,fit,backgrounds,calc,decorations.pathreplacing}
+\usepackage[colorlinks=true,linkcolor=cblue,urlcolor=cblue,citecolor=cblue]{hyperref}
+
+\IfFileExists{version.tex}{\input{version.tex}}{\newcommand{\gitcommit}{unknown}\newcommand{\builddate}{\today}}
+
+% ---------------------------------------------------------------- colours
+\definecolor{cblue}{HTML}{2A78D6}
+\definecolor{corange}{HTML}{EB6834}
+\definecolor{caqua}{HTML}{1BAF7A}
+\definecolor{cyellow}{HTML}{EDA100}
+\definecolor{cmagenta}{HTML}{E87BA4}
+\definecolor{cviolet}{HTML}{6250D6}
+\definecolor{ink2}{HTML}{52514E}
+\definecolor{surface}{HTML}{F4F3F0}
+
+% ---------------------------------------------------------------- code
+\lstset{basicstyle=\ttfamily\small, columns=fixed, basewidth=0.5em, keepspaces=true,
+        backgroundcolor=\color{surface}, frame=single, rulecolor=\color{surface},
+        xleftmargin=4pt, xrightmargin=4pt, aboveskip=6pt, belowskip=6pt,
+        keywordstyle=\color{cblue}\bfseries, commentstyle=\color{ink2}\itshape,
+        stringstyle=\color{corange}, showstringspaces=false, breaklines=true}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\newcommand{\file}[1]{\textcolor{cblue}{\texttt{\detokenize{#1}}}}
+
+% ---------------------------------------------------------------- boxes
+\newtcolorbox{keybox}[1][]{colback=cblue!5,colframe=cblue,boxrule=0.6pt,arc=2pt,
+  left=6pt,right=6pt,top=4pt,bottom=4pt,fonttitle=\bfseries,title=#1}
+\newtcolorbox{warnbox}[1][]{colback=corange!6,colframe=corange,boxrule=0.6pt,arc=2pt,
+  left=6pt,right=6pt,top=4pt,bottom=4pt,fonttitle=\bfseries,title=#1}
+
+% ---------------------------------------------------------------- tikz styles
+\tikzset{
+  >={Stealth[length=2.2mm]},
+  box/.style={draw=ink2, rounded corners=2pt, align=center, minimum height=8mm,
+              inner sep=4pt, fill=white, font=\small},
+  plant/.style={box, fill=caqua!12, draw=caqua!80!black},
+  plan/.style={box, fill=cblue!10, draw=cblue},
+  act/.style={box, fill=corange!12, draw=corange},
+  data/.style={box, fill=surface, draw=ink2, rounded corners=0pt, font=\small\ttfamily},
+  dec/.style={draw=cviolet, fill=cviolet!8, diamond, aspect=2.2, align=center,
+              inner sep=1pt, font=\small},
+  flow/.style={->, thick, draw=ink2},
+  note/.style={font=\footnotesize\itshape, text=ink2, align=center},
+}
+
+\setlist{itemsep=2pt, topsep=3pt}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt}
+
+\title{\textbf{diffpic-control}\\[2pt]
+  \large MPPI control of particle-in-cell plasmas --- code and algorithm guide}
+\author{Repository: \url{https://github.com/ale-ballester/diffpic-control}}
+\date{Commit \texttt{\gitcommit} \quad$\cdot$\quad built \builddate}
+
+\begin{document}
+\maketitle
+
+\begin{keybox}[How to read this document]
+\textbf{Part I} (about four pages) is a self-contained overview: what the code does, how the pieces
+fit together, the main results, how to run it, and where to look in the code.
+\textbf{Part II} explains the MPPI algorithm as implemented, \textbf{Part III} the plasma
+problem and the controller that works, \textbf{Part IV} the pendulum testbed, and
+\textbf{Part V} operations (running, testing, extending, updating this document).
+Appendices list every command-line option and constructor argument.
+File names (\file{like_this.py}) and identifiers (\code{like_this}) refer to the repository.
+\end{keybox}
+
+\tableofcontents
+\clearpage
+
+% =============================================================================
+\part{Overview}
+% =============================================================================
+
+\section{What this code does}
+
+The repository implements \textbf{Model Predictive Path Integral (MPPI) control} in JAX
+and uses it to suppress the \textbf{two-stream instability} in a 1D1V electrostatic
+\textbf{particle-in-cell (PIC)} simulation.
+
+\begin{itemize}
+  \item \textbf{The plant} is a PIC simulation of two counter-streaming electron beams
+        (100\,000 particles, 400 grid cells). Left alone, small density fluctuations grow
+        exponentially and the beams roll up into phase-space vortices (Fig.~\ref{fig:phase}, top).
+  \item \textbf{The actuator} is an external electric field on the grid, restricted to the
+        four longest Fourier modes and bounded in amplitude.
+  \item \textbf{The controller} is MPPI: at every time step it samples many candidate
+        control policies, predicts their cost by simulating the plasma forward, and applies a
+        cost-weighted combination of the best ones.
+\end{itemize}
+
+\begin{keybox}[Status]
+MPPI over \emph{per-mode feedback gains} keeps the instability at the particle-noise level
+for the whole run ($t=0$--$20\,\omega_p^{-1}$) in every MPPI seed (6/6) and every plant
+initial condition tested (7/7). It beats a hand-tuned proportional feedback law in 11 of 12
+distinct runs, always with less control energy (Section~\ref{sec:results}).
+\end{keybox}
+
+\section{The big picture}
+
+Figure~\ref{fig:loop} shows one control step; the loop runs once per plant time step.
+The planner box hides almost all of the computation (thousands of forward simulations,
+Part~II); everything else is cheap.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=7mm and 9mm]
+  % plant
+  \node[plant, minimum width=36mm, minimum height=14mm] (plant)
+       {\textbf{Plant}: PIC simulation\\100k particles\\\code{PICSimulation.step}};
+  \node[data, right=16mm of plant, minimum width=26mm] (state) {state $x$\\(pos, vel, acc, rho)};
+  % observe
+  \node[box, right=12mm of state, minimum width=30mm] (obs)
+       {\textbf{observe}\\4 disjoint 20k-particle\\subsets \code{ParticleSubsample}};
+  % planner
+  \node[plan, below=16mm of obs, minimum width=46mm, minimum height=26mm, align=left] (mppi)
+       {\textbf{MPPI planner} \code{MPPI.plan}\\[2pt]
+        1. sample 1024 gain perturbations\\
+        2. simulate each 20 time units ahead\\
+        \phantom{2. }on the 4 planner states\\
+        3. weight by cost (ESS = 10\,\%)\\
+        4. new gains = best of average / sample};
+  \node[data, left=12mm of mppi, minimum width=24mm] (gains) {gains $G_1..G_4$\\(complex)};
+  \node[act, left=12mm of gains, minimum width=34mm, minimum height=14mm] (act)
+       {\textbf{Actuator}\\$E_{\mathrm{ext}} = -G\cdot$ (measured\\self-field, modes 1--4)};
+  \draw[flow] (plant) -- (state);
+  \draw[flow] (state) -- (obs);
+  \draw[flow] (obs) -- (mppi);
+  \draw[flow] (mppi) -- (gains);
+  \draw[flow] (gains) -- (act);
+  \draw[flow] (act.north) -- node[note, right]{$E_{\mathrm{ext}}$ on the grid\\(next step)} (plant.south);
+  \draw[flow, dashed, draw=caqua!80!black] (state.south) |- node[note, pos=0.25, right]{measured by\\actuator} ($(act.east)+(0,4mm)$);
+\end{tikzpicture}
+\caption{One closed-loop control step (file: \file{main_mppi.py} wires these pieces together).
+The actuator is a \emph{feedback} law: it measures the plasma's own field at every step and
+responds with the current gains. MPPI re-optimises the gains at every step (receding horizon).}
+\label{fig:loop}
+\end{figure}
+
+Key design points (each is justified in Section~\ref{sec:working}):
+\begin{enumerate}
+  \item \textbf{Optimise a policy, not a sequence.} The parameters are 4 complex feedback gains
+        (8 real numbers), held constant over the plan, rather than a time series of field
+        amplitudes.
+  \item \textbf{Look far ahead.} The planning horizon is 20 time units (200 steps) because the
+        benefit of suppressing the instability appears only after several growth times.
+  \item \textbf{Average over noise.} Each candidate is scored on 4 independent particle
+        subsets because long PIC rollouts are chaotic.
+  \item \textbf{Cheap planner, accurate plant.} The planner uses 20\,000 particles per
+        subset; the plant uses 100\,000. Samples are spread over 4 GPUs.
+\end{enumerate}
+
+\section{Results at a glance}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.95\linewidth]{../plots/1d1v/feedback_mppi/phase_snapshots.png}
+\caption{Phase space $(x,v)$ at $t=0,10,15,20$, same initial state. Top: uncontrolled, the
+beams bunch and roll up into a vortex. Bottom: with MPPI feedback control the beams stay
+intact. Animation: \file{plots/1d1v/feedback_mppi/control_animation.mp4}.}
+\label{fig:phase}
+\end{figure}
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}X c c}
+\toprule
+Method & runs at noise level & time-mean energy, modes 1--4 \\
+\midrule
+Uncontrolled & --- & 2.05 \\
+Open-loop MPPI (10 configurations) & 0/10 & 0.35--0.84 \\
+\textbf{Feedback-gain MPPI, recommended configuration (6 MPPI seeds)} & \textbf{6/6} & \textbf{0.0044--0.0077} \\
+Fixed proportional feedback $G=1$ (hand-tuned baseline) & --- & 0.0086 \\
+\bottomrule
+\end{tabularx}
+\caption{Summary on the reference initial condition. Across 7 different plant initial
+conditions the recommended controller suppresses the instability in 7/7 (Table~\ref{tab:ic}).}
+\label{tab:summary}
+\end{table}
+
+\section{Quick start}
+
+\begin{lstlisting}[language=bash]
+module load conda && conda activate ctrl            # Perlmutter environment
+
+sbatch job_mppi.sh                 # recommended PIC controller + animation (4 GPUs, ~15 min)
+sbatch job_mppi_short.sh <args>    # main_mppi.py in the GPU debug queue (<= 30 min)
+sbatch job_pendulum.sh             # tests + pendulum validation (CPU node)
+python test_mppi.py                # test suite (CPU is fine)
+make -C docs                       # rebuild this document
+\end{lstlisting}
+
+The recommended controller as a single command:
+\begin{lstlisting}[language=bash]
+python main_mppi.py --feedback --stationary-gains --horizon-time 20 \
+    --n-samples 1024 --sigma-gain 0.5 --sigma-small 0.1 --warmup-plans 10 \
+    --gain-init 0 --planner-ensemble 4 --save-phase 20000 --out results/pic/my_run
+python animate_pic.py results/pic/my_run   # -> control_animation.mp4, phase_snapshots.png
+\end{lstlisting}
+
+\section{Code map}
+\label{sec:codemap}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[every node/.style={font=\small}, x=1cm, y=1cm]
+  \tikzset{drv/.style={box, fill=cyellow!15, draw=cyellow!80!black, minimum width=30mm},
+           lib/.style={box, minimum width=30mm}, outbox/.style={box, fill=surface, minimum width=30mm}}
+  % row 1: drivers
+  \node[outbox] (cfg)  at (0.5,0)  {\file{params.json}\\\file{sim_config.py}};
+  \node[drv] (base) at (4.8,0)  {\file{run_feedback_baseline.py}\\baseline};
+  \node[drv] (main) at (8.6,0)  {\file{main_mppi.py}\\PIC experiments};
+  \node[drv] (pdrv) at (13.4,0) {\file{run_pendulum.py}\\\file{study_track.py}};
+  % row 2: core
+  \node[plant] (pic) at (2.2,-2.3) {\file{pic_control.py}\\\code{PICSimulation}\\\code{ParticleSubsample}};
+  \node[plan, minimum width=34mm, minimum height=13mm] (mppi) at (8.6,-2.3) {\file{mppi_optimizer.py}\\\code{MPPI} (generic)};
+  \node[plant] (pend) at (13.4,-2.3) {\file{pendulum.py}\\\code{Pendulum}, \code{PendulumCost}\\LQR, computed torque};
+  % row 3: plug-ins
+  \node[act] (ctl) at (2.2,-4.6) {\file{control.py}\\\code{FeedbackModeActuator}\\\code{FourierModeActuator}};
+  \node[lib] (cost) at (6.2,-4.6) {\file{costs.py}\\\code{ModeEnergyCost}};
+  \node[lib] (lin) at (9.9,-4.6) {\file{linear_theory.py}\\unstable modes};
+  \node[act] (tc) at (13.4,-4.6) {\file{control.py}\\\code{TrajectoryControl}};
+  % row 4: output and tests
+  \node[outbox] (plt) at (5.0,-6.6) {\file{plotting.py}, \file{plot_style.py}\\\file{animate_pic.py}, \file{plot_*.py}};
+  \node[outbox] (tst) at (11.4,-6.6) {\file{test_mppi.py}\\(tests all modules)};
+  % edges
+  \draw[flow] (main) -- (mppi);
+  \draw[flow] (main.south west) -- (pic.north east);
+  \draw[flow] (main.south) ++(-0.9,0) |- ++(0,-0.5) -| (cost.north);
+  \draw[flow] (main.south east) -- (lin.north);
+  \draw[flow] (pic) -- (ctl);
+  \draw[flow] (cfg) -- (base); \draw[flow] (cfg.north) -- ++(0,0.5) -| (main.north);
+  \draw[flow] (base) -- (pic.north);
+  \draw[flow] (pdrv) -- (pend); \draw[flow] (pdrv.south west) -- (mppi.north east);
+  \draw[flow] (pend) -- (tc);
+  \draw[flow, dashed] (mppi.south) -- ++(0,-0.6) -| (plt.north);
+  \node[note, anchor=west] at (8.8,-3.35) {plugs in: plant, controller, cost};
+\end{tikzpicture}
+\caption{Module dependencies (arrows: ``uses''). \file{mppi_optimizer.py} is generic and does
+not import any plant; plants, controllers and costs plug into it through small interfaces
+(Section~\ref{sec:interfaces}).}
+\label{fig:codemap}
+\end{figure}
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{0.38\linewidth} >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{If you want to \dots} & \textbf{look at / change \dots} \\
+\midrule
+change the MPPI update, temperature, sampling & \file{mppi_optimizer.py}: \code{mppi_iter}, \code{ess_weights}, \code{sample_noise}, \code{colored_noise} \\
+change the receding-horizon loop (shift, apply, logging) & \file{mppi_optimizer.py}: \code{mpc_chunk}, \code{run} \\
+change the plasma physics or numerics & \file{pic_control.py}: \code{PICSimulation.step}, \code{cic_deposition}, \code{poisson_solver}, \code{cic_gather} \\
+change box size, particles, grid, beams & \file{params.json} (\code{1d1v}, \code{2d2v}) \\
+change the initial condition & \code{PICSimulation.sample_particles}; CLI \code{--seed --eps-pos --pert-mode} \\
+change what the controller can do (actuator) & \file{control.py}: \code{FeedbackModeActuator}, \code{FourierModeActuator} \\
+change the objective & \file{costs.py}: \code{ModeEnergyCost}; CLI \code{--cost-modes --control-weight --terminal-weight} \\
+change the planner model (particles, ensemble) & \file{pic_control.py}: \code{ParticleSubsample}; CLI \code{--planner-particles --planner-ensemble} \\
+run / configure an experiment & \file{main_mppi.py} (Appendix~\ref{app:cli}), \file{job_mppi.sh} \\
+add plots or diagnostics & \file{main_mppi.py} (end of \code{main}), \file{plotting.py}, \file{animate_pic.py} \\
+control a new system & implement \code{step}, a controller and a cost (Section~\ref{sec:newsystem}) \\
+\bottomrule
+\end{tabularx}
+\caption{Where to look.}
+\label{tab:where}
+\end{table}
+
+\clearpage
+% =============================================================================
+\part{The MPPI algorithm}
+% =============================================================================
+
+\section{Interfaces}
+\label{sec:interfaces}
+
+\code{MPPI} (\file{mppi_optimizer.py}) knows nothing about plasmas. It talks to three kinds
+of objects, all \code{equinox.Module}s so that JAX can trace and compile them:
+
+\begin{lstlisting}[language=Python]
+sim.step(x, n, u) -> x_next         # one step; x any pytree; n = absolute step
+control(n, params) -> u             # open loop: actuation for horizon step n
+control(n, params, x) -> u          # feedback (class attribute uses_state = True)
+control.project(params) -> params   # idempotent box projection (feasibility)
+control._params                     # (horizon, ...) plan or (1, ...) policy
+running_cost(sim, x_next, u, n_next) -> scalar
+terminal_cost(sim, x_H, n_H) -> scalar
+\end{lstlisting}
+
+The \textbf{cost of a parameter set} $\theta$ from state $x_0$ at absolute step $n_0$ is
+\begin{equation}
+  J(\theta; x_0) = \frac{1}{H}\sum_{n=0}^{H-1} \ell\big(x_{n+1}, u_n, n_0{+}n{+}1\big)
+                 + \ell_T\big(x_H, n_0{+}H\big),
+  \qquad x_{n+1} = \mathtt{step}(x_n, n_0{+}n, u_n),
+  \label{eq:J}
+\end{equation}
+implemented in \code{MPPI.rollout_cost} (a \code{jax.lax.scan}). With a batch of initial
+states (several plant states, or a planner ensemble) the cost is the mean of~\eqref{eq:J}
+over the batch.
+
+\begin{warnbox}[Pitfall: terminal weight]
+The running cost is a \emph{mean} over $H$ stages, so a terminal weight of 1 already weighs the
+final state like $H$ stages. Large terminal weights with time-varying references cause the
+plan to leave the current target early (found in the pendulum tracking study).
+\end{warnbox}
+
+\section{One MPPI iteration}
+\label{sec:iter}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=6mm]
+  \node[data] (p) {current parameters $\theta$};
+  \node[plan, below=of p, minimum width=78mm] (s1) {\textbf{1. Sample} $N$ perturbations $\varepsilon_i$ \quad\code{sample_noise}\\
+      coloured in time ($\gamma$), two scales ($\sigma$, $\sigma_{\text{small}}$); $\varepsilon_0=0$ (nominal)};
+  \node[plan, below=of s1, minimum width=78mm] (s2) {\textbf{2. Project} \quad $\theta_i = \mathrm{proj}(\theta+\varepsilon_i)$ \quad (box clip)};
+  \node[plan, below=of s2, minimum width=78mm] (s3) {\textbf{3. Roll out} all $\theta_i$ from all initial states \quad\code{sample_costs}\\
+      $J_i$ = mean over the batch of Eq.~\eqref{eq:J}; samples sharded over GPUs};
+  \node[plan, below=of s3, minimum width=78mm] (s4) {\textbf{4. Temperature} \quad\code{ess_weights}\\
+      $w_i\propto e^{-(J_i-J_{\min})/\lambda}$, \ $\lambda$ s.t.\ $1/\sum w_i^2 = f_{\mathrm{ESS}}N$};
+  \node[plan, below=of s4, minimum width=78mm] (s5) {\textbf{5. Average} \quad $\bar\theta = \sum_i w_i\theta_i$ \quad (feasible: convex combination)};
+  \node[dec, below=7mm of s5] (d) {elitist?\\$J(\bar\theta)\le\min_i J_i$};
+  \node[data, below left=8mm and 4mm of d] (a) {$\theta\leftarrow\bar\theta$};
+  \node[data, below right=8mm and 4mm of d] (b) {$\theta\leftarrow\theta_{\arg\min J_i}$};
+  \draw[flow] (p) -- (s1); \draw[flow] (s1) -- (s2); \draw[flow] (s2) -- (s3);
+  \draw[flow] (s3) -- (s4); \draw[flow] (s4) -- (s5); \draw[flow] (s5) -- (d);
+  \draw[flow] (d) -| node[note, above left, pos=0.3]{yes} (a);
+  \draw[flow] (d) -| node[note, above right, pos=0.3]{no} (b);
+  \node[note, right=8mm of s3, text width=40mm] {the expensive part:\\$N\times$batch PIC\\simulations of $H$ steps};
+\end{tikzpicture}
+\caption{\code{MPPI.mppi_iter}. \code{MPPI.plan} repeats it \code{n_iter} times, warm-started.}
+\label{fig:iter}
+\end{figure}
+
+\subsection*{Details of each step}
+
+\textbf{1. Sampling.} \code{colored_noise} draws Gaussian noise with power spectrum
+$S(f)\propto f^{-\gamma}$ along the time axis of the plan ($\gamma=0$: white; larger:
+smoother) and rescales it so the standard deviation per time step is exactly $\sigma$ for any
+$\gamma$ (exact formula for the variance of an inverse real FFT, including the DC and
+Nyquist bins). For a stationary policy the time axis has length 1 and colour is irrelevant.
+The last \code{small_frac}$\cdot N$ samples use $\sigma_{\text{small}}$ (fine refinement);
+an optional \code{sigma_fn(x0)} rescales both (state-dependent exploration).
+
+\textbf{4. Temperature.} Instead of a fixed $\lambda$, the effective sample size (ESS) is fixed.
+ESS is monotone in $\lambda$, so a 60-step bisection in $\log\lambda$ finds it. Consequence:
+the weights do not change if the cost is multiplied by a constant or shifted, so no
+cost-dependent temperature tuning is needed. The price: the update always moves by roughly
+$\sigma/\sqrt{\mathrm{ESS}}$, even when all samples are equally good.
+
+\textbf{6. Elitist acceptance} (\code{elitist=True}, default). One extra rollout evaluates
+$\bar\theta$; the cheaper of $\bar\theta$ and the best sample is kept. Since the nominal is
+sample 0, the predicted cost never increases within a replan. Without it, MPPI is not a
+descent method: near an optimum the noisy average makes plans \emph{worse}.
+
+\begin{algorithm}[H]
+\caption{\code{MPPI.plan} (one replan)}
+\KwIn{parameters $\theta$, planner states $\{x_0^{(b)}\}_{b=1}^B$, start step $n_0$}
+\For{$k = 1,\dots,$ \code{n_iter}}{
+  $\varepsilon_{1..N} \gets$ \code{sample_noise}; \quad $\varepsilon_1 \gets 0$\;
+  $\theta_i \gets \mathrm{proj}(\theta + \varepsilon_i)$\;
+  $J_i \gets \frac1B\sum_b J(\theta_i; x_0^{(b)})$ \tcp*{Eq.~\eqref{eq:J}, sharded over GPUs}
+  $w \gets$ \code{ess_weights}$(J, f_{\mathrm{ESS}})$; \quad $\bar\theta \gets \sum_i w_i \theta_i$\;
+  $\theta \gets \bar\theta$ \textbf{if} $J(\bar\theta)\le\min_i J_i$ \textbf{else} $\theta_{\arg\min J}$\;
+}
+\Return{$\theta$, diagnostics (ESS, $\lambda$, costs, accepted)}
+\end{algorithm}
+
+\section{The receding-horizon loop}
+\label{sec:loop}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=6mm, y=7mm]
+  \draw[->, thick, ink2] (0,0) -- (21,0) node[right, font=\small]{plant time step};
+  \foreach \k/\y in {0/1, 1/2.2, 2/3.4}{
+     \fill[cblue!15, draw=cblue] (\k,\y) rectangle ++(14,0.7);
+     \fill[corange!50] (\k,\y) rectangle ++(1,0.7);
+     \node[font=\footnotesize, anchor=west] at (\k+14.2,\y+0.35) {replan $k=\k$: plan $H$ steps from step \k};
+  }
+  \node[font=\footnotesize, text=corange!80!black] at (0.5,4.6) {applied};
+  \draw[corange!80!black, ->] (0.5,4.35) -- (0.5,4.1);
+  \foreach \t in {0,...,20} \draw[ink2] (\t,0.1) -- (\t,-0.1);
+\end{tikzpicture}
+\caption{Receding horizon (\code{MPPI.mpc_chunk}). At each replan MPPI optimises the plan
+over the next $H$ steps (blue), applies only the first \code{n_apply} step(s) (orange) to the
+plant, advances, and replans. A per-step plan is shifted by \code{n_apply} (last entry
+repeated); a \code{stationary=True} policy (constant gains) is kept as is. Either way the
+previous solution warm-starts the next replan.}
+\label{fig:rh}
+\end{figure}
+
+Per replan, \code{mpc_chunk} does:
+\begin{enumerate}
+  \item \code{xo = observe(x)} for each plant state (planner view; identity by default);
+  \item \code{plan(...)} from \code{xo} (Fig.~\ref{fig:iter}), then the predicted cost of the result;
+  \item apply the first \code{n_apply} actuations to the \textbf{plant}
+        (feedback controllers are evaluated on each plant state);
+  \item record \code{record_fn(x)}, the actuation and the applied parameters; shift the plan.
+\end{enumerate}
+
+\code{MPPI.run} executes chunks of \code{chunk} replans as one compiled function, logging
+progress and calling a checkpoint callback between chunks; \code{warmup_plans} extra plans are
+made at the initial state before the first action. Returned (host arrays): \code{records},
+\code{actuations}, \code{applied_params}, \code{info} (per-replan diagnostics),
+\code{final_states}, \code{final_params}.
+
+\section{Planner view, ensemble and multi-GPU}
+\label{sec:ensemble}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=4.1mm,y=5mm]
+  \node[font=\small, anchor=east] at (-0.5,2.5) {plant particles};
+  \foreach \i in {0,...,24}{
+     \pgfmathtruncatemacro{\m}{mod(\i,5)}
+     \ifnum\m=0 \def\c{cblue}\fi \ifnum\m=1 \def\c{corange}\fi \ifnum\m=2 \def\c{caqua}\fi
+     \ifnum\m=3 \def\c{cyellow}\fi \ifnum\m=4 \def\c{ink2!40}\fi
+     \fill[\c] (\i,2) rectangle ++(0.85,1);
+  }
+  \node[font=\footnotesize, anchor=west] at (25.3,2.5) {$\dots$ 100\,000 (stride 5)};
+  \foreach \j/\c/\lab in {0/cblue/offset 0, 1/corange/offset 1, 2/caqua/offset 2, 3/cyellow/offset 3}{
+     \fill[\c] (\j*6.5,-0.8) rectangle ++(5.5,1);
+     \node[font=\footnotesize] at (\j*6.5+2.75,-1.5) {planner \lab};
+  }
+  \node[font=\footnotesize, text=ink2, align=left, anchor=west] at (26.3,-0.3) {4 independent\\noise realisations\\(20\,000 each)};
+\end{tikzpicture}
+\caption{\code{ParticleSubsample(planner, 100000, ensemble=4)}: each planner state is every
+5th plant particle with a different offset (positions, velocities, and the plant's current
+accelerations; density re-deposited). MPPI flattens the ensemble into the batch, so every
+candidate's cost is the mean over the 4 realisations.}
+\label{fig:ensemble}
+\end{figure}
+
+\textbf{Multi-GPU.} \file{main_mppi.py} creates
+\begin{lstlisting}[language=Python]
+mesh = jax.make_mesh((n_devices,), ("samples",), axis_types=(jax.sharding.AxisType.Auto,))
+\end{lstlisting}
+and passes it to \code{MPPI(mesh=mesh)}. \code{sample_costs} then wraps the rollouts in
+\code{jax.shard_map}: each GPU simulates $N/n_{\text{devices}}$ samples, the simulator and
+states are replicated, and the costs are gathered for the weights. Results are the same as on
+one device (tested). \code{n_samples} must be divisible by the number of devices.
+
+\textbf{Performance} (4\,A100, float32): recommended configuration (1024 samples $\times$ 2
+iterations $\times$ 200 steps $\times$ 4 planner states of 20k particles): 1.9\,s per replan,
+$\approx$7 minutes of control for $t=0$--20. A single 20k-particle planner with 2048 samples
+and a 50-step horizon: 0.25\,s per replan. The bottleneck is the CIC scatter-add.
+
+\clearpage
+% =============================================================================
+\part{The plasma problem}
+% =============================================================================
+
+\section{The PIC plant}
+\label{sec:pic}
+
+\file{pic_control.py}, class \code{PICSimulation}. Normalised units
+($\varepsilon_0=m=q=1$, plasma frequency $\omega_p=1$), periodic box.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=4mm and 5mm]
+  \node[data] (x) {$x_n=$ (pos, vel, acc, rho)};
+  \node[plant, right=of x] (k1) {half kick\\$v \mathrel{+}= a\,\Delta t/2$};
+  \node[plant, right=of k1] (dr) {drift\\$x \mathrel{+}= v\,\Delta t$ (mod $L$)};
+  \node[plant, right=of dr] (dep) {CIC deposit\\$\rho$ on grid};
+  \node[plant, below=10mm of dep] (pois) {Poisson (FFT)\\$E_{\text{self}}$};
+  \node[act, left=of pois] (ext) {$+\,E_{\text{ext}}=u$\\(actuator)};
+  \node[plant, left=of ext] (gat) {CIC gather\\$a=-qE/m$};
+  \node[plant, left=of gat] (k2) {half kick\\$v \mathrel{+}= a\,\Delta t/2$};
+  \node[data, below=8mm of k2] (x1) {$x_{n+1}$};
+  \draw[flow] (x) -- (k1); \draw[flow] (k1) -- (dr); \draw[flow] (dr) -- (dep);
+  \draw[flow] (dep) -- (pois); \draw[flow] (pois) -- (ext); \draw[flow] (ext) -- (gat);
+  \draw[flow] (gat) -- (k2); \draw[flow] (k2) -- (x1);
+\end{tikzpicture}
+\caption{\code{PICSimulation.step(state, n, u)}: kick--drift--kick leapfrog. The density in the
+state is the one deposited during the step; costs read it from \code{x[3]}.}
+\label{fig:picstep}
+\end{figure}
+
+\begin{itemize}
+  \item \textbf{State} \code{(pos, vel, acc, rho)}: \code{pos, vel, acc} of shape
+        \code{(N_particles, dim)}, \code{rho} of shape \code{N_mesh}.
+  \item \textbf{Deposition} (\code{cic_deposition}): linear weights to the two (1D) / four (2D)
+        nearest nodes, particle weight $n_0 L/(N_p\,\Delta x)$; optional momentum and energy moments.
+  \item \textbf{Poisson} (\code{poisson_solver}): $\hat\phi_k = -q(\hat\rho_k - n_0\delta_k)/(\varepsilon_0 k^2)$,
+        $\hat E_k = -ik\hat\phi_k$, $k=0$ removed (neutralising ion background).
+  \item \textbf{Initial state} (\code{create_y0}): two Maxwellian beams $\pm v_b$ with spread
+        $v_{th}$ (first half of the particle array $+v_b$), uniform positions plus
+        a displacement $\epsilon\,\Delta x\sin(k_m x)$; zero mean velocity.
+  \item \textbf{Checks} in the constructor: $\Delta t < 1/(2\omega_p)$, $\Delta x <\lambda_D/2$, $\ge 50$ particles per cell.
+  \item \textbf{Diagnostics} (\code{with_history}) rebuild moments and fields from recorded
+        particle histories for \file{plotting.py}.
+\end{itemize}
+
+\textbf{Configuration \code{1d1v}} (\file{params.json}): $L=10\pi$, 400 cells, $10^5$
+particles, $\Delta t=0.1$, $v_b=2.4$, $v_{th}=0.5$. \file{linear_theory.py} solves the kinetic
+dispersion relation: only \textbf{mode 1 (growth rate 0.313)} and \textbf{mode 2 (0.224)} are
+linearly unstable, both purely growing; modes 3 and 4 grow only through nonlinear coupling.
+
+\section{Actuators}
+\label{sec:actuators}
+
+Both actuators produce an external field on the grid that is added to the self-field at the
+particles (Fig.~\ref{fig:picstep}).
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=4mm and 6mm]
+  \node[data] (rho) {rho\\(state)};
+  \node[act, right=of rho] (fft) {rFFT of\\$\rho-n_0$};
+  \node[act, right=of fft] (am) {self-field amplitudes\\$a_m = \frac{2}{N}\,\frac{i q\hat\rho_m}{\varepsilon_0 k_m}$};
+  \node[act, right=of am] (mul) {$c_m = -G_m a_m$};
+  \node[act, right=of mul] (clip) {clip Re, Im\\to $\pm u_{\max}$};
+  \node[act, below=8mm of clip] (ifft) {$E_{\text{ext}}(x)=\sum_m \mathrm{Re}(c_m e^{ik_m x})$};
+  \node[data, left=of ifft] (u) {$u$ on the grid};
+  \node[data, above=6mm of mul] (G) {gains $G_m$ (params)};
+  \draw[flow] (rho) -- (fft); \draw[flow] (fft) -- (am); \draw[flow] (am) -- (mul);
+  \draw[flow] (mul) -- (clip); \draw[flow] (clip) -- (ifft); \draw[flow] (ifft) -- (u);
+  \draw[flow] (G) -- (mul);
+\end{tikzpicture}
+\caption{\code{FeedbackModeActuator.__call__(n, params, x)} for modes $m=1..M$ ($M=4$).
+$G=1$ cancels the self-field in the actuated modes. Complex $G_m$ also allows a phase shift.}
+\label{fig:fbact}
+\end{figure}
+
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{0.27\linewidth} >{\raggedright\arraybackslash}X}
+\toprule
+Class (\file{control.py}) & Behaviour and parameters \\
+\midrule
+\code{FeedbackModeActuator} & Fig.~\ref{fig:fbact}. \code{uses_state=True}. Params \code{(T, 2M, 1)} $=$
+  [Re $G$, Im $G$]; \code{trajectory=1} gives constant gains (use with \code{MPPI(stationary=True)}).
+  Box bound \code{g_max} on the gains, \code{u_max} on the output coefficients. 1D only. \\
+\code{FourierModeActuator} & Open loop. Params per step \code{(2M[+1], dim)} $=$ [DC?, Re, Im] of modes $1..M$.
+  \code{norm="amplitude"}: $(a,b)\mapsto a\cos kx - b\sin kx$, so \code{u_max} is a field amplitude;
+  \code{norm="ortho"}: original mesh-dependent scaling. \\
+\code{TrajectoryControl} & Generic box-bounded sequence $u_n=\theta_n$ (pendulum). \\
+\bottomrule
+\end{tabularx}
+
+\section{Cost}
+\label{sec:cost}
+
+\code{ModeEnergyCost(sim, modes, control_weight, terminal_weight)} (\file{costs.py}):
+\begin{equation}
+  W_M(\rho) = \frac{\varepsilon_0}{2}\,L\sum_{k\in\pm M} |\hat E_k|^2,\qquad
+  \hat E_k=\frac{q\hat\rho_k}{\varepsilon_0|k|},\qquad
+  \ell = W_M(\rho_{n+1}) + c_u\,\frac{\varepsilon_0}{2}\!\int\! E_{\text{ext}}^2\,dx,\qquad
+  \ell_T = c_T\,W_M .
+\end{equation}
+$W_M$ is the electrostatic energy in the selected modes (equal to
+$\frac{\varepsilon_0}{2}\int E^2dx$ when all modes are selected; tested).
+Defaults: modes 1--4, $c_u=0.05$, $c_T=1$.
+
+\section{The controller that works, and why}
+\label{sec:working}
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{0.2\linewidth} >{\raggedright\arraybackslash}p{0.24\linewidth} >{\raggedright\arraybackslash}X}
+\toprule
+Ingredient & Setting (CLI) & Why it is needed \\
+\midrule
+Feedback parameterisation & \code{--feedback} & Suppression requires responding to the field as it develops; open-loop amplitude plans cannot express this (best open-loop: 40$\times$ worse). \\
+Stationary gains & \code{--stationary-gains} & 8 parameters instead of 400; a policy rather than a sequence. \\
+Long horizon & \code{--horizon-time 20} & The instability e-folds every $\sim$3.2 time units from noise level; the payoff of suppression comes after several e-folds. Over 5 units weaker gains \emph{look} better than $G=1$; over 20 units $G=1$ is 100$\times$ better. \\
+Planner ensemble & \code{--planner-ensemble 4} & 20-unit PIC rollouts are chaotic; selecting the best of 1024 samples on one realisation picks gains that exploit that realisation. \\
+Wide two-scale exploration & \code{--sigma-gain 0.5 --sigma-small 0.1 --warmup-plans 10} & Narrow exploration from $G=0$ converges to poor local optima (e.g.\ amplifying phase). Only safe together with the ensemble (without it: 0/4 seeds). \\
+Elitist acceptance & default & Plans never get worse within a replan. \\
+\bottomrule
+\end{tabularx}
+\caption{Recommended configuration (\file{job_mppi.sh}).}
+\label{tab:recipe}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[every node/.style={font=\footnotesize}, x=1cm, y=1cm]
+  \tikzset{sym/.style={box, fill=corange!8, draw=corange, text width=34mm, minimum height=15mm},
+           dia/.style={box, fill=cviolet!8, draw=cviolet, text width=60mm, minimum height=15mm},
+           fix/.style={box, fill=caqua!10, draw=caqua!80!black, text width=36mm, minimum height=15mm}}
+  \node[font=\small\bfseries] at (0,1.3) {symptom};
+  \node[font=\small\bfseries] at (6.0,1.3) {diagnosis (test)};
+  \node[font=\small\bfseries] at (12.0,1.3) {fix};
+  \foreach \r/\sy/\di/\fx in {
+     0/{open-loop MPPI: mode 1 still grows}/{proportional feedback $G=1$ alone suppresses it $\Rightarrow$ actuator authority is enough; the open-loop parameterisation is the problem}/{MPPI over feedback gains},
+     1/{time-varying gains, $H=5$: gains drift, 0/5 runs}/{predicted cost of constant gains: $G=0.5$ beats $G=1$ over $H=5$ but is $100\times$ worse over $H=20$ $\Rightarrow$ horizon too short}/{$H=20$, constant gains},
+     2/{constant gains, $H=20$: bimodal, 2/9 runs}/{failures converge at $t=0$ to poor gain basins; scores rely on one chaotic noise realisation}/{4-subset ensemble + wide two-scale exploration: 6/6}}{
+    \node[sym] (s\r) at (0,-2.0*\r) {\sy};
+    \node[dia] (d\r) at (6.0,-2.0*\r) {\di};
+    \node[fix] (f\r) at (12.0,-2.0*\r) {\fx};
+    \draw[flow] (s\r) -- (d\r); \draw[flow] (d\r) -- (f\r);
+  }
+\end{tikzpicture}
+\caption{How the recommended configuration was found. Each row is one diagnosis step;
+the full record is in the git history and \file{plots/1d1v/}.}
+\label{fig:diag}
+\end{figure}
+
+\textbf{What MPPI learns.} Gains $|G_1|\approx0.9$ and $|G_2|\approx0.6$--$0.75$ at zero phase:
+partial cancellation of exactly the two unstable modes, which is enough to suppress them and
+cheaper than full cancellation. Gains on the stable modes 3--4 stay small and wander
+(Fig.~\ref{fig:gains}).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.62\linewidth]{../plots/1d1v/feedback_mppi/XE4_s1_feedback_gains.png}
+\caption{Applied gains over time (magnitude and phase per mode), recommended configuration.}
+\label{fig:gains}
+\end{figure}
+
+\section{Results}
+\label{sec:results}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\linewidth]{../plots/1d1v/feedback_mppi/methods_strip.png}
+\caption{Time-mean field energy in modes 1--4, every run of every method (one dot per
+configuration or seed), reference initial condition. Source:
+\file{plot_pic_summary.py}, data \file{methods_strip.json}.}
+\label{fig:strip}
+\end{figure}
+
+\begin{table}[H]
+\centering\small
+\begin{tabular}{lcccccc}
+\toprule
+Initial condition & \multicolumn{3}{c}{time-mean energy, modes 1--4} & \multicolumn{2}{c}{control energy} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-6}
+ & MPPI & $G=1$ & uncontrolled & MPPI & $G=1$ \\
+\midrule
+noise, seed 42 (reference) & \textbf{0.0046} & 0.0086 & 2.05 & 0.0031 & 0.0086 \\
+noise, seed 1 & \textbf{0.0083} & 0.0138 & 2.78 & 0.0062 & 0.0137 \\
+noise, seed 2 & 0.0144 & \textbf{0.0131} & 2.97 & 0.0110 & 0.0131 \\
+noise, seed 3 & \textbf{0.0087} & 0.0279 & 3.43 & 0.0065 & 0.0276 \\
+mode 1, $2\Delta x$ & \textbf{0.031} & 0.087 & 4.16 & 0.022 & 0.088 \\
+mode 2, $2\Delta x$ & \textbf{0.015} & 0.039 & 2.00 & 0.009 & 0.040 \\
+mode 1, $5\Delta x$ (seed 7) & \textbf{0.138} & 0.551 & 5.01 & 0.119 & 0.556 \\
+\bottomrule
+\end{tabular}
+\caption{Initial-condition study (\file{plot_ic_study.py}, \file{plots/1d1v/ic_study/}):
+4 particle-noise realisations and 3 seeded perturbations ($5\Delta x$ is an 8\,\% density
+perturbation, close to the actuator limit). Suppressed in 7/7 (36--450$\times$ below
+uncontrolled); lower energy than $G=1$ in 6/7; less control energy in 7/7.}
+\label{tab:ic}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{../plots/1d1v/ic_study/energy_by_ic.png}
+\caption{Total field energy vs time for each initial condition.}
+\label{fig:ic}
+\end{figure}
+
+\clearpage
+% =============================================================================
+\part{Pendulum testbed}
+% =============================================================================
+
+\section{Purpose and cases}
+
+The pendulum (\file{pendulum.py}) validates MPPI on a system where the right answer is known.
+Convention $\theta=0$ upright; $\ddot\theta=(g/L)\sin\theta-b\dot\theta/(mL^2)+(u+d(t))/(mL^2)$,
+RK4 with zero-order-hold torque. Cost
+$w_\theta A(\theta-\theta_{\text{ref}}(t)) + w_\omega\omega^2 + w_u u^2$ with
+$A(e)=2(1-\cos e)$ or $\mathrm{wrap}(e)^2$, optional energy shaping.
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\linewidth}{l >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X}
+\toprule
+Case (\file{run_pendulum.py}) & Task & Outcome \\
+\midrule
+\code{stabilize} & recover upright from $\pi/6$, $|u|\le8$ & settles in 0.85\,s (LQR: 0.75\,s) \\
+\code{swingup}, \code{swingup_angle} & swing up with $|u|\le3<mgL$ & upright after 5.8\,s / 6.65\,s (energy pumping: 3.9\,s) \\
+\code{track} & square-wave reference, $|u|\le40$, no preview & matches exact-model computed torque (rise 0.53 vs 0.56\,s) \\
+\code{track_preview} & same, 0.5\,s preview & $3\times$ lower tracking cost than computed torque \\
+\code{track_weak} & tracking with $|u|\le3$ & limited by swing-up time \\
+\code{mismatch} & swing-up, plant $\ne$ model, disturbance & succeeds (15.5\,s) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.62\linewidth]{../plots/pendulum/track_study/tracking.png}
+\caption{Strong-motor tracking (\file{study_track.py}): computed torque, MPPI without preview
+(\code{freeze_cost_time=True}) and with 0.5\,s preview.}
+\end{figure}
+
+\textbf{What the pendulum taught} (applied to the PIC controller):
+noise colour $\gamma\ge3$ is essential for coherent manoeuvres (white noise fails);
+elitist acceptance is needed for precise holding; terminal weights must be small with
+time-varying references; \code{freeze_cost_time} selects reactive vs preview tracking.
+
+\clearpage
+% =============================================================================
+\part{Operations}
+% =============================================================================
+
+\section{Running on Perlmutter}
+
+\begin{tabularx}{\linewidth}{l >{\raggedright\arraybackslash}X}
+\toprule
+Script & What it does \\
+\midrule
+\file{job_mppi.sh} & Regular QOS, one full GPU node (4 A100). Runs the recommended controller, then \file{animate_pic.py}. Extra arguments are appended (later flags win), e.g.\ \code{sbatch job_mppi.sh --seed 3}. Output in \code{results/pic/<jobid>/}. \\
+\file{job_mppi_short.sh} & GPU debug QOS ($\le$30\,min) for quick tests: \code{sbatch job_mppi_short.sh --t-total 2 --no-anim}. \\
+\file{job_pendulum.sh} & CPU debug QOS: tests, pendulum cases, parallel hyperparameter sweeps. \\
+\bottomrule
+\end{tabularx}
+
+\textbf{Environment.} Conda env \code{ctrl} (JAX 0.10 with CUDA 13). float32 by default
+(\code{--x64} for float64); XLA's BFC allocator with a 90\,\% pre-allocated pool; the conda
+env's \code{ffmpeg} (with libx264) is required for animations.
+
+\textbf{Outputs of \file{main_mppi.py}} (in \code{--out}):
+\begin{itemize}
+  \item \code{config.json} (all options), \code{summary.json} (headline metrics),
+        \code{results.npz} (time series, applied parameters, diagnostics),
+        \code{checkpoint.npz} (updated after every chunk), \code{phase.npz} (\code{--save-phase});
+  \item \code{energy_comparison.png}, \code{mppi_diagnostics.png}, \code{feedback_gains.png};
+  \item \code{mppi/} and \code{uncontrolled/}: the \file{plotting.py} suite (diagnostics, mode
+        amplitudes, $(x,t)$ heat maps, phase-space animation unless \code{--no-anim}).
+\end{itemize}
+
+\section{Tests}
+
+\code{python test_mppi.py} (23 tests, CPU; emulates 4 devices for the sharded path) covers:
+coloured-noise statistics; ESS bisection and affine invariance; projection and feasibility;
+multiple initial conditions; absolute-time and frozen-time costs; open-loop replay reproducing
+the closed loop; \code{n_apply} shifting; actuators (DC, amplitude norm, projection, feedback
+measurement and cancellation, complex gains, clipping); field-energy cost vs Poisson energy;
+particle sorting; sharded vs unsharded agreement; elitist monotonicity; planner subsampling,
+ensembles and stationary policies.
+
+\section{Adding a new system or controller}
+\label{sec:newsystem}
+
+\begin{enumerate}
+  \item \textbf{Simulator}: an \code{eqx.Module} with \code{step(x, n, u) -> x_next}
+        (pure JAX, any pytree state). Mark non-array configuration with \code{eqx.field(static=True)}.
+  \item \textbf{Controller}: an \code{eqx.Module} with \code{_params}, \code{project} (idempotent box),
+        and \code{__call__(n, params)}; for feedback set \code{uses_state = True} and accept \code{x}.
+  \item \textbf{Cost}: functions or an \code{eqx.Module} with methods
+        \code{running(sim, x, u, n)} and \code{terminal(sim, x, n)}; pass the bound methods.
+  \item \textbf{Run} (\code{x0s} batched along axis 0):
+\begin{lstlisting}[language=Python]
+mppi = MPPI(horizon=H, n_samples=N, running_cost=cost.running,
+            terminal_cost=cost.terminal, sigma=s)
+res = mppi.run(sim, control, x0s, n_replans, key=jax.random.key(0))
+\end{lstlisting}
+  \item Add a test to \file{test_mppi.py} and a section here.
+\end{enumerate}
+
+\section{Keeping this document up to date}
+
+Source: \file{docs/diffpic_control.tex}. Build: \code{make -C docs}; the commit hash and
+build date are stamped on the title page. When changing the code, update:
+\begin{itemize}
+  \item new or renamed files $\rightarrow$ Fig.~\ref{fig:codemap} and Table~\ref{tab:where};
+  \item MPPI behaviour $\rightarrow$ Sections~\ref{sec:interfaces}--\ref{sec:ensemble};
+  \item new CLI options or defaults $\rightarrow$ Appendix~\ref{app:cli};
+  \item new results $\rightarrow$ Section~\ref{sec:results} (figures are read from \file{plots/},
+        so re-running the plotting scripts updates them).
+\end{itemize}
+
+\section{Open issues and next steps}
+\begin{itemize}
+  \item \textbf{Observation}: the controller measures the field from the exact plant state;
+        test noisy or coarse moment measurements.
+  \item \textbf{Cost}: the ensemble multiplies the planning cost by 4; try common random numbers
+        across replans or fewer, larger subsets.
+  \item \textbf{2D2V}: \code{FeedbackModeActuator} is 1D only.
+  \item \textbf{Pendulum hold precision} ($\sim3\times10^{-3}$\,rad, chatter): slew-rate penalty or plan smoothing.
+\end{itemize}
+
+\appendix
+\section{\texttt{main\_mppi.py} options}
+\label{app:cli}
+\small
+\begin{tabularx}{\linewidth}{l l >{\raggedright\arraybackslash}X}
+\toprule
+Option & Default & Meaning \\
+\midrule
+\multicolumn{3}{l}{\emph{Problem}} \\
+\code{--sim-type} & \code{1d1v} & configuration in \file{params.json} \\
+\code{--t-total} & 20 & closed-loop duration \\
+\code{--seed} & 42 & plant initial condition (particle sampling) \\
+\code{--eps-pos}, \code{--pert-mode} & 0.01, 1 & seeded displacement (units of $\Delta x$) and its mode \\
+\multicolumn{3}{l}{\emph{Controller}} \\
+\code{--feedback} & off & \code{FeedbackModeActuator} (gains) instead of \code{FourierModeActuator} \\
+\code{--stationary-gains} & off & constant gains (policy), \code{MPPI(stationary=True)} \\
+\code{--gain-init}, \code{--gain-max} & 1.0, 3.0 & initial real gain; box bound on Re/Im of gains \\
+\code{--n-modes} & 4 & actuated modes $1..M$ \\
+\code{--u-max} & 0.5 & bound per mode component of the external field \\
+\code{--actuator-norm} & \code{amplitude} & open-loop coefficient units (\code{amplitude} / \code{ortho}) \\
+\multicolumn{3}{l}{\emph{Cost}} \\
+\code{--cost-modes} & \code{1,2,3,4} & modes in $W_M$ \\
+\code{--control-weight}, \code{--terminal-weight} & 0.05, 1.0 & $c_u$, $c_T$ \\
+\multicolumn{3}{l}{\emph{MPPI}} \\
+\code{--horizon-time} & 5.0 & planning horizon (time units; 20 recommended with feedback) \\
+\code{--n-samples}, \code{--n-iter}, \code{--n-apply} & 2048, 2, 1 & samples, iterations per replan, plant steps per replan \\
+\code{--sigma} / \code{--sigma-gain} & 0.03 / 0.2 & exploration std (open-loop amplitude / feedback gain) \\
+\code{--sigma-small}, \code{--small-frac} & none, 0.5 & fine sample population \\
+\code{--sigma-kappa}, \code{--sigma-min}, \code{--sigma-max} & none, 0.01, 0.3 & state-dependent exploration (open loop) \\
+\code{--gamma}, \code{--ess-frac} & 2.0, 0.1 & noise colour; target ESS / N \\
+\code{--warmup-plans} & 5 & extra plans at $t=0$ \\
+\code{--no-elitist} & off & disable elitist acceptance \\
+\code{--mppi-seed} & 0 & MPPI random seed \\
+\multicolumn{3}{l}{\emph{Planner and compute}} \\
+\code{--planner-particles} & 20000 & particles per planner state (0 = same as plant) \\
+\code{--planner-ensemble} & 1 & disjoint subsets per plant state \\
+\code{--chunk} & 20 & replans per compiled chunk / checkpoint \\
+\code{--sample-batch-size} & none & evaluate samples in chunks (memory) \\
+\code{--no-shard}, \code{--x64} & off & single device; float64 \\
+\multicolumn{3}{l}{\emph{Output}} \\
+\code{--out} & \code{results/pic/run} & output directory \\
+\code{--save-phase} & 0 & particles to save for \file{animate_pic.py} \\
+\code{--no-anim} & off & skip the \file{plotting.py} phase-space animations \\
+\bottomrule
+\end{tabularx}
+\normalsize
+
+\section{\texttt{MPPI} constructor}
+\small
+\begin{tabularx}{\linewidth}{l l >{\raggedright\arraybackslash}X}
+\toprule
+Argument & Default & Meaning \\
+\midrule
+\code{horizon}, \code{n_samples} & --- & planning steps; samples per iteration (incl.\ nominal) \\
+\code{running_cost}, \code{terminal_cost} & --- & see Section~\ref{sec:interfaces} \\
+\code{sigma}, \code{gamma} & ---, 0 & exploration std (scalar or per-parameter); noise colour \\
+\code{ess_frac} & 0.1 & target effective sample size / \code{n_samples} \\
+\code{n_iter}, \code{n_apply} & 1, 1 & iterations per replan; plant steps per replan \\
+\code{sigma_small}, \code{small_frac} & none, 0 & two-scale exploration \\
+\code{sigma_fn} & none & state-dependent multiplier of the stds \\
+\code{elitist} & True & keep best of average / best sample \\
+\code{freeze_cost_time} & False & costs see the plan start time (no preview) \\
+\code{stationary} & False & parameters are a constant policy (no shift) \\
+\code{mesh}, \code{sample_batch_size} & none & shard samples over devices; chunked evaluation \\
+\bottomrule
+\end{tabularx}
+\normalsize
+
+\section{Legacy files}
+From the earlier gradient-based and reduced-order-model work, not maintained and partly
+broken: \file{pic_simulation.py}, \file{optimize.py}, \file{losses.py}, \file{dataloader.py},
+\file{main_opt*.py}, \file{main_load*.py}, \file{main_data.py}, \file{main_train.py},
+\file{main_resp.py}, \file{main_zir*.py}, \file{mppi_tests*.ipynb}.
+
+\end{document}
