@@ -171,7 +171,7 @@ class MPPI(eqx.Module):
     def __init__(self, *, horizon, n_samples, running_cost, terminal_cost, sigma,
                  gamma=0.0, ess_frac=0.1, n_iter=1, n_apply=1,
                  sample_batch_size=None, mesh=None, sigma_small=None, small_frac=0.0,
-                 sigma_fn=None, elitist=False, freeze_cost_time=False):
+                 sigma_fn=None, elitist=True, freeze_cost_time=False):
         self.horizon = int(horizon)
         self.n_samples = int(n_samples)
         self.n_iter = int(n_iter)

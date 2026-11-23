@@ -26,7 +26,7 @@ ap.add_argument("--horizon-time", type=float, default=5.0)
 ap.add_argument("--n-samples", type=int, default=2048)
 ap.add_argument("--n-iter", type=int, default=2)
 ap.add_argument("--n-apply", type=int, default=1)
-ap.add_argument("--sigma", type=float, default=0.15, help="exploration std (actuator units)")
+ap.add_argument("--sigma", type=float, default=0.03, help="exploration std (actuator units)")
 ap.add_argument("--sigma-small", type=float, default=None, help="std of the fine sample population")
 ap.add_argument("--sigma-kappa", type=float, default=None,
                 help="state-dependent exploration: sigma = clip(kappa * mode-field amplitude, "
@@ -45,6 +45,8 @@ ap.add_argument("--n-modes", type=int, default=4, help="actuated modes 1..n")
 ap.add_argument("--cost-modes", default="1,2,3,4")
 ap.add_argument("--control-weight", type=float, default=0.05)
 ap.add_argument("--terminal-weight", type=float, default=1.0)
+ap.add_argument("--no-elitist", action="store_true",
+                help="disable elitist acceptance (plain ESS-weighted MPPI update)")
 ap.add_argument("--warmup-plans", type=int, default=5, help="extra plans at t=0 (cold start)")
 ap.add_argument("--chunk", type=int, default=20, help="replans per jitted chunk / checkpoint")
 ap.add_argument("--sample-batch-size", type=int, default=None)
@@ -122,7 +124,8 @@ def main():
                 running_cost=cost.running, terminal_cost=cost.terminal,
                 sigma=1.0 if sigma_fn is not None else args.sigma, sigma_fn=sigma_fn,
                 gamma=args.gamma, ess_frac=args.ess_frac, sample_batch_size=args.sample_batch_size,
-                mesh=mesh, sigma_small=args.sigma_small, small_frac=args.small_frac)
+                mesh=mesh, sigma_small=args.sigma_small, small_frac=args.small_frac,
+                elitist=not args.no_elitist)
     cfg = dict(vars(args), horizon=horizon, planner_particles_used=n_plan, n_total=n_total, n_replans=n_replans,
                dtype=str(jnp.result_type(float)), devices=[str(d) for d in devices],
                theory=[dict(m=m, k=k, gamma=g) for m, k, g, _ in theory])
@@ -180,7 +183,10 @@ def main():
         W_cost_modes_mean=dict(mppi=float(Wm_c.mean()), uncontrolled=float(Wm_u.mean())),
         W_ext_mean=float(We_c.mean()), max_abs_E_ext=float(np.abs(E_ext).max()),
         ess_mean=float(info["ess"].mean()),
+        elitist=not args.no_elitist,
     )
+    if "accepted_avg" in info:   # fraction of replans whose last iteration kept the average
+        summary["frac_accepted_avg"] = float(np.mean(info["accepted_avg"]))
     print(json.dumps(summary, indent=1), flush=True)
     with open(os.path.join(args.out, "summary.json"), "w") as f:
         json.dump(summary, f, indent=1)

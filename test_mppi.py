@@ -284,13 +284,18 @@ def sharded_costs_match_unsharded():
     mesh = jax.make_mesh((4,), ("samples",), axis_types=(jax.sharding.AxisType.Auto,))
     kw = dict(horizon=5, n_samples=8, running_cost=cost.running, terminal_cost=cost.terminal,
               sigma=0.2, gamma=1.0)
-    m1, m4 = MPPI(**kw), MPPI(**kw, mesh=mesh)
+    m1, m4 = MPPI(**kw, elitist=False), MPPI(**kw, mesh=mesh, elitist=False)
     x0s = jax.tree.map(lambda a: a[None], sim.create_y0(jax.random.key(0)))
     p1, i1 = eqx_jit_plan(m1, sim, act, x0s)
     p4, i4 = eqx_jit_plan(m4, sim, act, x0s)
     assert np.allclose(p1, p4, atol=1e-12) and np.allclose(i1["cost_mean"], i4["cost_mean"], rtol=1e-12)
     r = m4.run(sim, act, x0s, 2, key=jax.random.key(0), verbose=False, record_fn=lambda x: x[3])
     assert np.all(np.isfinite(r["info"]["cost_pred"]))
+    # elitist acceptance under sharding (its extra single rollout runs replicated)
+    e1, e4 = MPPI(**kw, elitist=True), MPPI(**kw, mesh=mesh, elitist=True)
+    q1, j1 = eqx_jit_plan(e1, sim, act, x0s)
+    q4, j4 = eqx_jit_plan(e4, sim, act, x0s)
+    assert np.allclose(q1, q4, atol=1e-12) and np.allclose(j1["cost_accepted"], j4["cost_accepted"], rtol=1e-12)
 
 
 def eqx_jit_plan(m, sim, act, x0s):
