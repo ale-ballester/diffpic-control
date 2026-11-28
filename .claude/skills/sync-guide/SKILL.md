@@ -35,7 +35,7 @@ README states, change the README too.
 ## Steps
 
 1. **Find what changed.** `git log -- docs/diffpic_control.tex` gives the last guide
-   commit; `git diff <that commit> -- '*.py' '*.sh' params.json` (or the range I give).
+   commit; `git diff <that commit> -- src/ site_config.sh` (or the range I give).
    Read the code that changed, not only the diff.
 2. **Map changes to sections.** Commonly affected: code map figure and Where-to-look
    table (new or renamed files, functions), Interfaces, the MPPI iteration and its
@@ -81,11 +81,13 @@ Figures carry the explanation; text explains the figure, not the other way round
   / controller, `data` = arrays and files, `dec` (violet) = decisions, `flow` arrows,
   `note` labels; `keybox` for key points, `warnbox` for pitfalls. Add new styles to the
   preamble, not inline. Same thing, same colour, in every figure. The colours match
-  `plot_style.py` (`cblue` = MPPI, ...).
+  `src/plot_style.py` (`cblue` = MPPI, ...).
 - **Plots.** Schematic curves: pgfplots or TikZ inline. Real data: a script that follows
-  the `/plot` skill and writes to `plots/` (tracked; the guide includes
-  `../plots/...`). Name the script and the run in a LaTeX comment next to
-  `\includegraphics`.
+  the `/plot` skill and writes into its run folder (`results/runs/<run>/plots/`, tracked;
+  the guide includes `../results/runs/<run>/plots/...`). Name the script and the run in
+  a LaTeX comment next to `\includegraphics`. The older figures the guide still uses are
+  in `archive/plots/` (tracked); replace them with run-folder figures when they are
+  regenerated.
 - **Layout rules.** No overlapping nodes, labels or arrows; labels never sit on lines;
   arrows enter and leave boxes at sensible anchors; even spacing; boxes not crammed
   (split a box rather than shrink its font below `\scriptsize`); figure fits the text
@@ -118,10 +120,9 @@ Give the subagent: the line range(s) of the changed sections in
 `docs/diffpic_control.tex` (and README sections if changed), and the instruction to check
 each factual claim against the repository, not to edit anything, and to return a table:
 claim → verified / wrong / not found → evidence (`file:line`). Claims include file,
-function, class and argument names; default values (argparse in `main_mppi.py`,
-`MPPI.__init__`, `params.json`); CLI flags and which job script passes them; formulas
+function, class and argument names; default values (argparse in `src/main_mppi.py`,
+`MPPI.__init__`, `src/sim_params.json`); CLI flags and which job script passes them; formulas
 against what the code computes; the order of steps in every algorithm box or diagram
-against the code path; output file names; numbers from runs against `summary.json` /
-`plots/**/*.json` files. Do not tell it what you expect the answer to be.
+against the code path; output file names; numbers from runs against the run folders' `summary.json` / `params.json`. Do not tell it what you expect the answer to be.
 
 Then fix every "wrong" and "not found" item yourself, after confirming it in the code.

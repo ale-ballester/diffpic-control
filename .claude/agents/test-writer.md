@@ -17,7 +17,8 @@ the plan promises, in the guide's terms, not the internals of any one implementa
 
 Read `CLAUDE.md`, the guide sections the task touches (`docs/diffpic_control.tex`; the
 "Where to look" table maps tasks to files and functions; the Tests section lists what is
-covered), and the code the plan names. Read `test_mppi.py` and follow its style.
+covered), and the code the plan names. Read `src/test_mppi.py` and `src/test_runs.py`
+and follow their style.
 
 ## Two modes
 
@@ -32,11 +33,12 @@ Choose the cheapest tool that can actually detect the failure you are guarding a
 
 | Tool | What it checks | Where / cost | Pass/fail |
 |---|---|---|---|
-| **Test suite**: `test_mppi.py` (functions registered with `@test`, plain `assert`s, runner prints PASS/FAIL and exits non-zero on failure; x64 enabled; 4 host devices emulated via `XLA_FLAGS`) | Noise statistics, ESS weights, projection, MPPI loop logic (shift, replay, absolute time, elitism), actuators, costs vs field energy, small PIC problems (`_small_pic`), sharded vs unsharded | CPU compute node (`salloc -q debug -C cpu`, or the first step of `job_pendulum.sh`), `JAX_PLATFORMS=cpu python test_mppi.py`; minutes | Exit status |
+| **Test suite**: `src/test_mppi.py` (functions registered with `@test`, plain `assert`s, runner prints PASS/FAIL and exits non-zero on failure; x64 enabled; 4 host devices emulated via `XLA_FLAGS`) | Noise statistics, ESS weights, projection, MPPI loop logic (shift, replay, absolute time, elitism), actuators, costs vs field energy, small PIC problems (`_small_pic`), sharded vs unsharded | CPU compute node (`salloc -q debug -C cpu`, or the first steps of `src/job_pendulum.sh` without arguments), `JAX_PLATFORMS=cpu python src/test_mppi.py`; minutes | Exit status |
 | **Import / syntax check**: `python -m py_compile <files>`, `python -c "import <module>"` | Typos, broken imports | Login node, seconds | Exit status |
-| **Short GPU run**: `bash job_mppi_short.sh --t-total 2 --no-anim [flags]` | End-to-end PIC experiment: compiles, runs, writes `summary.json` and plots; timing per replan | Slurm GPU debug QOS, one node, ≤ 30 min | Read `summary.json` / log, or script a check |
-| **Reproduction run**: `bash job_mppi.sh` (recommended configuration) | Headline result (time-mean mode energy ≈ 0.0044–0.0077 over the MPPI seeds, guide Results) unchanged | Slurm regular QOS, one GPU node, ~10–15 min of a ≤ 1 h allocation | Compare `summary.json` with the README/guide numbers |
-| **Pendulum cases / sweeps**: `run_pendulum.py` (`--cases`, `--sweep-part`), `study_track.py` | MPPI behavior on a cheap 2-state system: stabilise, swing-up, tracking vs LQR / computed torque | CPU node (`job_pendulum.sh`, debug QOS ≤ 30 min) | Judgement, or script a check on `results/pendulum/*.json` |
+| **Run-folder tests**: `src/test_runs.py` (same runner, no JAX) | `runs.py`: folder naming, `params.json`, `README.md`, summary, refusal of existing folders | Login node, seconds: `python src/test_runs.py` | Exit status |
+| **Short GPU run**: `bash src/job_mppi_short.sh --name <n> --description "..." --t-total 2 --no-anim [flags]` | End-to-end PIC experiment: compiles, runs, writes its run folder (`summary.json`, plots); timing per replan | Slurm GPU debug QOS, one node, ≤ 30 min | Read `summary.json` / log, or script a check |
+| **Reproduction run**: `bash src/job_mppi.sh` (recommended configuration) | Headline result (time-mean mode energy ≈ 0.0044–0.0077 over the MPPI seeds, guide Results) unchanged | Slurm regular QOS, one GPU node, ~10–15 min of a ≤ 1 h allocation | Compare `summary.json` with the README/guide numbers |
+| **Pendulum cases / sweeps**: `src/run_pendulum.py` (`--cases`, `--sweep-part`), `src/study_track.py`; `bash src/job_pendulum.sh --cases <case>` | MPPI behavior on a cheap 2-state system: stabilise, swing-up, tracking vs LQR / computed torque | CPU node (`src/job_pendulum.sh`, debug QOS ≤ 30 min) | Judgement, or script a check on the run folders' `summary.json` |
 
 Prefer automatic pass/fail. When a check today is "read the summary", propose turning
 it into a scripted check with a stated tolerance where the task warrants it.
@@ -72,15 +74,17 @@ implementation (fails / errors / passes, as for a characterization test). Then:
 
 ## Writing and running (write mode)
 
-- Write only in `test_mppi.py` (new `@test` functions, helpers prefixed with `_`), or a
-  new `test_<topic>.py` with the same runner if the topic is large; for a scripted
+- Write only in `src/test_mppi.py` / `src/test_runs.py` (new `@test` functions, helpers
+  prefixed with `_`), or a new `src/test_<topic>.py` with the same runner if the topic is large; for a scripted
   end-to-end check, add a script and say how to run it. Never edit the code under
-  test, `params.json`, the job scripts, the legacy files or the guide.
+  test, `src/sim_params.json`, the job scripts, `archive/` or the guide. Tests that
+  create run folders use a temporary `root=`, never `results/runs/`.
 - Match the style: one behavior per test, names that read as statements in the guide's
   vocabulary (`elitist_updates_never_worsen_the_plan`), a comment citing the guide
   section where the rule comes from, environment variables restored after a test.
 - Run the suite only where it belongs: on the login node, only `py_compile` and
-  checks of a few seconds. Running `test_mppi.py` needs a CPU compute node; if you
+  checks of a few seconds (including `src/test_runs.py`). Running `src/test_mppi.py`
+  needs a CPU compute node; if you
   have no allocation, say so and give the exact command instead of running it.
 - Report the red state: which tests fail and that each fails **for the intended
   reason** (a missing function or a wrong value, not a typo, a missing import or a

@@ -56,7 +56,7 @@ dropping technical terms; it means removing barriers that are not needed.
 
 Every factual statement must be checkable against the repository at the time of
 writing: file and function names, defaults, CLI options, equations, timings, numbers
-from runs (`summary.json`, `plots/**/*.json`, logs). Take numbers from files, never from
-memory. Separate observation from interpretation and mark interpretation as such. Say
+from runs (a run folder's `summary.json`, `params.json`, `README.md`; logs). Take
+numbers from files, never from memory. Separate observation from interpretation and mark interpretation as such. Say
 how many runs a claim rests on ("6/6 MPPI seeds", "7 initial conditions"). If something
 is unknown or unverified, say so rather than guess.

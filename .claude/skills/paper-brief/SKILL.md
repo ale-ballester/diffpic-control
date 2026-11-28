@@ -31,14 +31,15 @@ from the recipe), key numbers (time-mean mode energy, peak field energy, control
 vs uncontrolled and the G = 1 baseline; time per replan; success count such as 6/6),
 one sentence of interpretation, marked as interpretation.
 ## Figures
-File names worth uploading (from `plots/`), with one line each on what they show.
+File names worth uploading (from run folders, `results/runs/<run>/plots/`), with one line
+each on what they show.
 ## Open questions for theory / the paper
 Concrete questions, e.g. about horizon vs payoff time, why the learned gains are below
 full cancellation, observation from moments, robustness to model mismatch.
 ```
 
-3. Keep it under ~2 pages. Use numbers from `summary.json`, `plots/**/*.json`, logs and
-   the code, never from memory. Before handing it over, check every number and every
+3. Keep it under ~2 pages. Use numbers from the run folders (`summary.json`,
+   `params.json`, `README.md`), logs and the code, never from memory. Before handing it over, check every number and every
    claim about the code against its source (file and line, or result file); for a long
    brief, give that check to a general-purpose subagent with the brief's path, and fix
    what it finds.

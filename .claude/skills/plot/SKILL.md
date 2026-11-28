@@ -9,20 +9,24 @@ Every figure is either a **kept figure** or a **diagnostic**. Decide which first
 say so in your reply.
 
 - **Kept figure**: shown in the guide (`docs/diffpic_control.tex` includes
-  `../plots/...`), the README, a brief or a paper. Saved under `plots/` (tracked). All
-  rules below apply.
+  `../results/runs/<run>/plots/...`), the README, a brief or a paper. All rules below
+  apply.
 - **Diagnostic**: shows me internal behavior of MPPI, the plant or a run, for
-  development, tuning or investigation. Saved next to the run data in
-  `results/<...>/<run>/` (git-ignored), or under `plots/diagnostics/` with a file name
-  starting `diag_` when it compares several runs. Rules 1 (consistency), 2 (readable),
+  development, tuning or investigation. Rules 1 (consistency), 2 (readable),
   5 (honesty) and 6 (output) apply in full; rules 3 and 4 are relaxed (more panels and
   curves, run names in panel tags). When the content does not fit, make the figure
   bigger or write several files, never shrink the panels.
 
-The per-run figures of `main_mppi.py`, `plotting.py`, `run_pendulum.py` and
-`run_feedback_baseline.py` are diagnostics unless I pick one for the guide or a paper;
-`plot_pic_summary.py`, `plot_ic_study.py`, `study_track.py` and `animate_pic.py`
-(snapshots) produce kept figures.
+Both kinds live in the `plots/` folder of the run that made them
+(`results/runs/<date>_<name>/plots/`, tracked by git). A figure that compares several
+runs comes from a study script that writes its own run folder (`runs.create_run`), never
+from a hand-made folder.
+
+The per-run figures of `src/main_mppi.py`, `src/plotting.py`, `src/run_pendulum.py`
+and `src/run_feedback_baseline.py` are diagnostics unless I pick one for the guide or a
+paper; `src/plot_pic_summary.py`, `src/plot_ic_study.py`, `src/study_track.py` and
+`src/animate_pic.py` (snapshots) produce kept figures. The figures the guide uses today
+are older ones in `archive/plots/` (tracked); new figures replace them from run folders.
 
 The existing scripts predate these rules: several hard-code font sizes, line widths and
 colours, `plotting.py` does not use `plot_style.py`, and `plot_pic_summary.py` draws the
@@ -32,7 +36,7 @@ scripts unasked (TODO.md has the item).
 
 ## 1. Consistency (every figure)
 
-All style comes from `plot_style.py`. Never hard-code colours, fonts, font sizes, line
+All style comes from `src/plot_style.py`. Never hard-code colours, fonts, font sizes, line
 widths, DPI or `rcParams` in a script. A new setting (colour role, size, line style)
 goes into `plot_style.py` first; mention it in the reply.
 
@@ -104,15 +108,16 @@ beats another. Note any run excluded and why.
 
 ## 6. Output
 
-- Kept figures: `plots/<config>/<study>/` (`plots/1d1v/feedback_mppi/`,
-  `plots/1d1v/ic_study/`, `plots/pendulum/<case>/`). PNG via the style's
-  `savefig.dpi`; add a PDF (`fig.savefig(path.with_suffix(".pdf"))`) when it goes into
-  a paper. Never write figures into the repository root.
-- Diagnostics: the run's `results/` folder, or `plots/diagnostics/diag_*.png`.
-- A figure must be reproducible from a script plus saved results (`results/.../*.npz`,
-  `summary.json`, `config.json`) or a command line, with no manual edits. Plotting from
-  saved results runs on the login node; never re-run a simulation just to restyle a plot.
-- Animations (`animate_pic.py`) need the conda environment's `ffmpeg`; render them on a
+- Every figure: `run.plot(<file>)` of its run folder (`src/runs.py`), i.e.
+  `results/runs/<date>_<name>/plots/`. PNG via the style's `savefig.dpi`; add a PDF
+  when it goes into a paper. Never write figures anywhere else (not the repository root,
+  not `archive/`).
+- A figure must be reproducible from a script plus a run's saved data (`data/*.npz`,
+  `summary.json`, `params.json`) or a command line, with no manual edits. Plotting from
+  saved data runs on the login node; never re-run a simulation just to restyle a plot.
+  A restyled or new figure of an existing run goes into a new study run folder that
+  names the source run in its `params.json`; the source run folder stays as it was made.
+- Animations (`src/animate_pic.py`, `main_mppi.py --video`) need the conda environment's `ffmpeg`; render them on a
   compute node.
 
 ## 7. Check

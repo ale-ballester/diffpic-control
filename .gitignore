@@ -1,8 +1,18 @@
 __pycache__/
+.DS_Store
 *.mp4
-results/
-logs/
 slurm-*.out
+site.env
+
+# Runs: track each run's README.md, params.json, summary.json and plots/; not its data.
+/results/runs/*/data/
+*.npz
+/results/logs/
+
+# Archived outputs from before the results/runs layout (2026-11-27), local only.
+/archive/results_old/
+/archive/logs/
+
 docs/*.aux
 docs/*.log
 docs/*.out
@@ -11,4 +21,3 @@ docs/*.fls
 docs/*.fdb_latexmk
 docs/*.synctex.gz
 docs/version.tex
-site.env

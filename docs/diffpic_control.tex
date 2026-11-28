@@ -90,6 +90,9 @@ problem and the controller that works, \textbf{Part IV} the pendulum testbed, an
 \textbf{Part V} operations (running, testing, extending, updating this document).
 Appendices list every command-line option and constructor argument.
 File names (\file{like_this.py}) and identifiers (\code{like_this}) refer to the repository.
+All maintained code is in \file{src/}; commands run from the repository root
+(\code{python src/main_mppi.py}, \code{bash src/job_mppi.sh}). Every run writes one folder
+\file{results/runs/<date>_<name>/} (Section~\ref{sec:runs}).
 \end{keybox}
 
 \tableofcontents
@@ -181,10 +184,11 @@ Key design points (each is justified in Section~\ref{sec:working}):
 
 \begin{figure}[H]
 \centering
-\includegraphics[width=0.95\linewidth]{../plots/1d1v/feedback_mppi/phase_snapshots.png}
+% archived figure (made before the run folders; see TODO.md)
+\includegraphics[width=0.95\linewidth]{../archive/plots/1d1v/feedback_mppi/phase_snapshots.png}
 \caption{Phase space $(x,v)$ at $t=0,10,15,20$, same initial state. Top: uncontrolled, the
 beams bunch and roll up into a vortex. Bottom: with MPPI feedback control the beams stay
-intact. Animation: \file{plots/1d1v/feedback_mppi/control_animation.mp4}.}
+intact. Animation: \file{archive/plots/1d1v/feedback_mppi/control_animation.mp4}.}
 \label{fig:phase}
 \end{figure}
 
@@ -211,19 +215,21 @@ conditions the recommended controller suppresses the instability in 7/7 (Table~\
 module load conda && conda activate ctrl            # Perlmutter environment
 
 cp site.env.example site.env       # once: Slurm account (and mail address)
-bash job_mppi.sh                   # recommended PIC controller + animation (4 GPUs, ~15 min)
-bash job_mppi_short.sh <args>      # main_mppi.py in the GPU debug queue (<= 30 min)
-bash job_pendulum.sh               # tests + pendulum validation (CPU node)
-python test_mppi.py                # test suite (CPU is fine)
+bash src/job_mppi.sh               # recommended controller + animation (4 GPUs, ~15 min)
+bash src/job_mppi_short.sh <args>  # main_mppi.py in the GPU debug queue (<= 30 min)
+bash src/job_pendulum.sh           # tests + pendulum validation (CPU node)
+python src/test_runs.py            # run-folder tests (seconds, login node)
+python src/test_mppi.py            # MPPI test suite (CPU compute node)
 make -C docs                       # rebuild this document
 \end{lstlisting}
 
 The recommended controller as a single command:
 \begin{lstlisting}[language=bash]
-python main_mppi.py --feedback --stationary-gains --horizon-time 20 \
+python src/main_mppi.py --feedback --stationary-gains --horizon-time 20 \
     --n-samples 1024 --sigma-gain 0.5 --sigma-small 0.1 --warmup-plans 10 \
-    --gain-init 0 --planner-ensemble 4 --save-phase 20000 --out results/pic/my_run
-python animate_pic.py results/pic/my_run   # -> control_animation.mp4, phase_snapshots.png
+    --gain-init 0 --planner-ensemble 4 --save-phase 20000 --snapshots --video \
+    --name my_run --description "Recommended controller, plant seed 42."
+# -> results/runs/<date>_my_run/ (README.md, params.json, summary.json, plots/, data/)
 \end{lstlisting}
 
 \section{Code map}
@@ -235,7 +241,7 @@ python animate_pic.py results/pic/my_run   # -> control_animation.mp4, phase_sna
   \tikzset{drv/.style={box, fill=cyellow!15, draw=cyellow!80!black, minimum width=30mm},
            lib/.style={box, minimum width=30mm}, outbox/.style={box, fill=surface, minimum width=30mm}}
   % row 1: drivers
-  \node[outbox] (cfg)  at (0.5,0)  {\file{params.json}\\\file{sim_config.py}};
+  \node[outbox] (cfg)  at (0.5,0)  {\file{sim_params.json}\\\file{sim_config.py}};
   \node[drv] (base) at (4.8,0)  {\file{run_feedback_baseline.py}\\baseline};
   \node[drv] (main) at (8.6,0)  {\file{main_mppi.py}\\PIC experiments};
   \node[drv] (pdrv) at (13.4,0) {\file{run_pendulum.py}\\\file{study_track.py}};
@@ -249,8 +255,8 @@ python animate_pic.py results/pic/my_run   # -> control_animation.mp4, phase_sna
   \node[lib] (lin) at (9.9,-4.6) {\file{linear_theory.py}\\unstable modes};
   \node[act] (tc) at (13.4,-4.6) {\file{control.py}\\\code{TrajectoryControl}};
   % row 4: output and tests
-  \node[outbox] (plt) at (5.0,-6.6) {\file{plotting.py}, \file{plot_style.py}\\\file{animate_pic.py}, \file{plot_*.py}};
-  \node[outbox] (tst) at (11.4,-6.6) {\file{test_mppi.py}\\(tests all modules)};
+  \node[outbox] (plt) at (5.0,-6.6) {\file{plotting.py}, \file{plot_style.py}\\\file{animate_pic.py}, \file{plot_*.py}\\\file{runs.py} (run folders)};
+  \node[outbox] (tst) at (11.4,-6.6) {\file{test_mppi.py}\\\file{test_runs.py}};
   % edges
   \draw[flow] (main) -- (mppi);
   \draw[flow] (main.south west) -- (pic.north east);
@@ -279,13 +285,14 @@ not import any plant; plants, controllers and costs plug into it through small i
 change the MPPI update, temperature, sampling & \file{mppi_optimizer.py}: \code{mppi_iter}, \code{ess_weights}, \code{sample_noise}, \code{colored_noise} \\
 change the receding-horizon loop (shift, apply, logging) & \file{mppi_optimizer.py}: \code{mpc_chunk}, \code{run} \\
 change the plasma physics or numerics & \file{pic_control.py}: \code{PICSimulation.step}, \code{cic_deposition}, \code{poisson_solver}, \code{cic_gather} \\
-change box size, particles, grid, beams & \file{params.json} (\code{1d1v}, \code{2d2v}) \\
+change box size, particles, grid, beams & \file{sim_params.json} (\code{1d1v}, \code{2d2v}) \\
 change the initial condition & \code{PICSimulation.sample_particles}; CLI \code{--seed --eps-pos --pert-mode} \\
 change what the controller can do (actuator) & \file{control.py}: \code{FeedbackModeActuator}, \code{FourierModeActuator} \\
 change the objective & \file{costs.py}: \code{ModeEnergyCost}; CLI \code{--cost-modes --control-weight --terminal-weight} \\
 change the planner model (particles, ensemble) & \file{pic_control.py}: \code{ParticleSubsample}; CLI \code{--planner-particles --planner-ensemble} \\
 run / configure an experiment & \file{main_mppi.py} (Appendix~\ref{app:cli}), \file{job_mppi.sh} \\
 add plots or diagnostics & \file{main_mppi.py} (end of \code{main}), \file{plotting.py}, \file{animate_pic.py} \\
+change where or how results are stored & \file{runs.py}: \code{create_run}, \code{Run} (Section~\ref{sec:runs}) \\
 control a new system & implement \code{step}, a controller and a cost (Section~\ref{sec:newsystem}) \\
 \bottomrule
 \end{tabularx}
@@ -520,7 +527,7 @@ state is the one deposited during the step; costs read it from \code{x[3]}.}
         particle histories for \file{plotting.py}.
 \end{itemize}
 
-\textbf{Configuration \code{1d1v}} (\file{params.json}): $L=10\pi$, 400 cells, $10^5$
+\textbf{Configuration \code{1d1v}} (\file{sim_params.json}): $L=10\pi$, 400 cells, $10^5$
 particles, $\Delta t=0.1$, $v_b=2.4$, $v_{th}=0.5$. \file{linear_theory.py} solves the kinetic
 dispersion relation: only \textbf{mode 1 (growth rate 0.313)} and \textbf{mode 2 (0.224)} are
 linearly unstable, both purely growing; modes 3 and 4 grow only through nonlinear coupling.
@@ -620,7 +627,7 @@ Elitist acceptance & default & Plans never get worse within a replan. \\
   }
 \end{tikzpicture}
 \caption{How the recommended configuration was found. Each row is one diagnosis step;
-the full record is in the git history and \file{plots/1d1v/}.}
+the full record is in the git history and \file{archive/plots/1d1v/}.}
 \label{fig:diag}
 \end{figure}
 
@@ -631,7 +638,7 @@ cheaper than full cancellation. Gains on the stable modes 3--4 stay small and wa
 
 \begin{figure}[H]
 \centering
-\includegraphics[width=0.62\linewidth]{../plots/1d1v/feedback_mppi/XE4_s1_feedback_gains.png}
+\includegraphics[width=0.62\linewidth]{../archive/plots/1d1v/feedback_mppi/XE4_s1_feedback_gains.png}
 \caption{Applied gains over time (magnitude and phase per mode), recommended configuration.}
 \label{fig:gains}
 \end{figure}
@@ -641,7 +648,7 @@ cheaper than full cancellation. Gains on the stable modes 3--4 stay small and wa
 
 \begin{figure}[H]
 \centering
-\includegraphics[width=0.85\linewidth]{../plots/1d1v/feedback_mppi/methods_strip.png}
+\includegraphics[width=0.85\linewidth]{../archive/plots/1d1v/feedback_mppi/methods_strip.png}
 \caption{Time-mean field energy in modes 1--4, every run of every method (one dot per
 configuration or seed), reference initial condition. Source:
 \file{plot_pic_summary.py}, data \file{methods_strip.json}.}
@@ -665,7 +672,7 @@ mode 2, $2\Delta x$ & \textbf{0.015} & 0.039 & 2.00 & 0.009 & 0.040 \\
 mode 1, $5\Delta x$ (seed 7) & \textbf{0.138} & 0.551 & 5.01 & 0.119 & 0.556 \\
 \bottomrule
 \end{tabular}
-\caption{Initial-condition study (\file{plot_ic_study.py}, \file{plots/1d1v/ic_study/}):
+\caption{Initial-condition study (\file{plot_ic_study.py}, \file{archive/plots/1d1v/ic_study/}):
 4 particle-noise realisations and 3 seeded perturbations ($5\Delta x$ is an 8\,\% density
 perturbation, close to the actuator limit). Suppressed in 7/7 (36--450$\times$ below
 uncontrolled); lower energy than $G=1$ in 6/7; less control energy in 7/7.}
@@ -674,7 +681,7 @@ uncontrolled); lower energy than $G=1$ in 6/7; less control energy in 7/7.}
 
 \begin{figure}[H]
 \centering
-\includegraphics[width=\linewidth]{../plots/1d1v/ic_study/energy_by_ic.png}
+\includegraphics[width=\linewidth]{../archive/plots/1d1v/ic_study/energy_by_ic.png}
 \caption{Total field energy vs time for each initial condition.}
 \label{fig:ic}
 \end{figure}
@@ -710,7 +717,7 @@ Case (\file{run_pendulum.py}) & Task & Outcome \\
 
 \begin{figure}[H]
 \centering
-\includegraphics[width=0.62\linewidth]{../plots/pendulum/track_study/tracking.png}
+\includegraphics[width=0.62\linewidth]{../archive/plots/pendulum/track_study/tracking.png}
 \caption{Strong-motor tracking (\file{study_track.py}): computed torque, MPPI without preview
 (\code{freeze_cost_time=True}) and with 0.5\,s preview.}
 \end{figure}
@@ -731,9 +738,9 @@ time-varying references; \code{freeze_cost_time} selects reactive vs preview tra
 \toprule
 Script & What it does \\
 \midrule
-\file{job_mppi.sh} & Regular QOS, one full GPU node (4 A100). Runs the recommended controller, then \file{animate_pic.py}. Extra arguments are appended (later flags win), e.g.\ \code{bash job_mppi.sh --seed 3}. Output in \code{results/pic/<jobid>/}. \\
-\file{job_mppi_short.sh} & GPU debug QOS ($\le$30\,min) for quick tests: \code{bash job_mppi_short.sh --t-total 2 --no-anim}. \\
-\file{job_pendulum.sh} & CPU debug QOS: tests, pendulum cases, parallel hyperparameter sweeps. \\
+\file{job_mppi.sh} & Regular QOS, one full GPU node (4 A100). Runs the recommended controller with phase-space snapshots and animation (\code{--snapshots --video}; \code{--no-anim} skips the \file{plotting.py} animations). Extra arguments are appended (later flags win), e.g.\ \code{bash src/job_mppi.sh --seed 3 --name pic_seed3 --description "..."}. Run folder \code{results/runs/<date>_pic_<jobid>/} unless \code{--name}. \\
+\file{job_mppi_short.sh} & GPU debug QOS ($\le$30\,min) for quick tests: \code{bash src/job_mppi_short.sh --t-total 2 --no-anim}. Run folder \code{<date>_pic_debug_<jobid>} unless \code{--name}. \\
+\file{job_pendulum.sh} & CPU debug QOS. Without arguments: tests, all pendulum cases, parallel hyperparameter sweeps (one sweep folder \code{<date>_pendulum_sweep_<jobid>}). With arguments: only \code{run_pendulum.py} with them, e.g.\ \code{--cases track_preview}. \\
 \bottomrule
 \end{tabularx}
 
@@ -741,9 +748,9 @@ Script & What it does \\
 repository. They live in the untracked \file{site.env} at the repository root (copy
 \file{site.env.example}): \code{SLURM_ACCOUNT} (required) and \code{SLURM_MAIL_USER}
 (optional); an environment variable of the same name overrides the file. Start each job
-script with \code{bash <script> [flags]}: outside Slurm it sources \file{site_config.sh}
+script with \code{bash src/<script> [flags]}: outside Slurm it sources \file{site_config.sh}
 and submits itself (\code{submit_self}) with \code{--account} and \code{--mail-user},
-from the repository root so that logs land in \code{logs/}. Inside an \code{salloc}
+from the repository root so that logs land in \code{results/logs/}. Inside an \code{salloc}
 allocation the same command runs the job body directly. A new job script copies this
 guard instead of an \texttt{\#SBATCH -A} line.
 
@@ -751,19 +758,53 @@ guard instead of an \texttt{\#SBATCH -A} line.
 (\code{--x64} for float64); XLA's BFC allocator with a 90\,\% pre-allocated pool; the conda
 env's \code{ffmpeg} (with libx264) is required for animations.
 
-\textbf{Outputs of \file{main_mppi.py}} (in \code{--out}):
-\begin{itemize}
-  \item \code{config.json} (all options), \code{summary.json} (headline metrics),
-        \code{results.npz} (time series, applied parameters, diagnostics),
-        \code{checkpoint.npz} (updated after every chunk), \code{phase.npz} (\code{--save-phase});
-  \item \code{energy_comparison.png}, \code{mppi_diagnostics.png}, \code{feedback_gains.png};
-  \item \code{mppi/} and \code{uncontrolled/}: the \file{plotting.py} suite (diagnostics, mode
-        amplitudes, $(x,t)$ heat maps, phase-space animation unless \code{--no-anim}).
+\section{Runs and results}
+\label{sec:runs}
+
+Every experiment writes exactly one \emph{run folder}, so a result can always be traced
+to its parameters, its code version and the job that made it. \file{runs.py} creates it
+(\code{create_run(name, params, description)}) and refuses an existing folder, so a run
+never mixes its files with an older run's.
+
+\begin{tabularx}{\linewidth}{l >{\raggedright\arraybackslash}X l}
+\toprule
+\code{results/runs/<date>_<name>/} & Content & In git \\
+\midrule
+\code{README.md} & what the run is: \code{--description}, date, commit, Slurm job, command; the summary is appended when the run finishes & yes \\
+\code{params.json} & every parameter of the run & yes \\
+\code{summary.json} & headline numbers & yes \\
+\code{plots/} & every figure the run makes & yes (not \code{*.mp4}) \\
+\code{data/} & arrays (\code{*.npz}) & no \\
+\bottomrule
+\end{tabularx}
+
+A study that combines several runs (the initial-condition study, a sweep) is a run folder
+too: its \code{params.json} names the member runs or swept values, and parts that run as
+separate processes share the folder (\code{exist_ok=True}). Slurm logs go to
+\file{results/logs/}. Runs from before this layout (2026-11-27) are kept locally in
+\file{archive/results_old/}, their figures in \file{archive/plots/}.
+
+\textbf{Outputs of \file{main_mppi.py}} (\code{--name}, \code{--description}):
+\begin{itemize}[before=\raggedright]
+  \item \code{params.json} (all options), \code{summary.json} (headline metrics), \code{README.md};
+  \item \code{plots/}: \code{energy_comparison.png}, \code{mppi_diagnostics.png},
+        \code{feedback_gains.png} (\code{--feedback}); \code{mppi/} and \code{uncontrolled/}, the \file{plotting.py}
+        suite (diagnostics, mode amplitudes, $(x,t)$ heat maps, phase-space animation unless
+        \code{--no-anim}); \code{phase_snapshots.png} (\code{--snapshots}) and
+        \code{control_animation.mp4} (\code{--video}), both from \file{animate_pic.py};
+  \item \code{data/}: \code{results.npz} (time series, applied parameters, diagnostics),
+        \code{checkpoint.npz} (updated after every chunk), \code{phase.npz} (\code{--save-phase}).
 \end{itemize}
+Folder names: \file{run_pendulum.py} writes one folder per case, named
+\code{<date>_pendulum_<case>}, and one per sweep (\code{--sweep-name}); \file{study_track.py}
+one per study (\code{--study}); the other drivers one per invocation (\code{--name}).
 
 \section{Tests}
 
-\code{python test_mppi.py} (23 tests, CPU; emulates 4 devices for the sharded path) covers:
+\code{python src/test_runs.py} (9 tests, no JAX, seconds on the login node) covers the run
+folders: naming, \code{params.json}, \code{README.md}, summary, refusal of an existing folder.
+
+\code{python src/test_mppi.py} (23 tests, CPU; emulates 4 devices for the sharded path) covers:
 coloured-noise statistics; ESS bisection and affine invariance; projection and feasibility;
 multiple initial conditions; absolute-time and frozen-time costs; open-loop replay reproducing
 the closed loop; \code{n_apply} shifting; actuators (DC, amplitude norm, projection, feedback
@@ -787,19 +828,20 @@ mppi = MPPI(horizon=H, n_samples=N, running_cost=cost.running,
             terminal_cost=cost.terminal, sigma=s)
 res = mppi.run(sim, control, x0s, n_replans, key=jax.random.key(0))
 \end{lstlisting}
-  \item Add a test to \file{test_mppi.py} and a section here.
+  \item Write the driver's outputs through \file{runs.py}, add a test to \file{test_mppi.py} and a section here.
 \end{enumerate}
 
 \section{Keeping this document up to date}
 
 Source: \file{docs/diffpic_control.tex}. Build: \code{make -C docs}; the commit hash and
 build date are stamped on the title page. When changing the code, update:
-\begin{itemize}
+\begin{itemize}[before=\raggedright]
   \item new or renamed files $\rightarrow$ Fig.~\ref{fig:codemap} and Table~\ref{tab:where};
   \item MPPI behaviour $\rightarrow$ Sections~\ref{sec:interfaces}--\ref{sec:ensemble};
   \item new CLI options or defaults $\rightarrow$ Appendix~\ref{app:cli};
-  \item new results $\rightarrow$ Section~\ref{sec:results} (figures are read from \file{plots/},
-        so re-running the plotting scripts updates them).
+  \item new results $\rightarrow$ Section~\ref{sec:results}; include figures from the run
+        folder that made them (\code{../results/runs/<run>/plots/...}) and name the run in a
+        comment.
 \end{itemize}
 
 \section{Open issues and next steps}
@@ -821,7 +863,7 @@ build date are stamped on the title page. When changing the code, update:
 Option & Default & Meaning \\
 \midrule
 \multicolumn{3}{l}{\emph{Problem}} \\
-\code{--sim-type} & \code{1d1v} & configuration in \file{params.json} \\
+\code{--sim-type} & \code{1d1v} & configuration in \file{sim_params.json} \\
 \code{--t-total} & 20 & closed-loop duration \\
 \code{--seed} & 42 & plant initial condition (particle sampling) \\
 \code{--eps-pos}, \code{--pert-mode} & 0.01, 1 & seeded displacement (units of $\Delta x$) and its mode \\
@@ -852,8 +894,10 @@ Option & Default & Meaning \\
 \code{--sample-batch-size} & none & evaluate samples in chunks (memory) \\
 \code{--no-shard}, \code{--x64} & off & single device; float64 \\
 \multicolumn{3}{l}{\emph{Output}} \\
-\code{--out} & \code{results/pic/run} & output directory \\
+\code{--name} & \code{pic_<jobid>} & run folder \code{results/runs/<date>_<name>} (\code{pic_run} outside Slurm) \\
+\code{--description} & empty & what the run is for (its \code{README.md}) \\
 \code{--save-phase} & 0 & particles to save for \file{animate_pic.py} \\
+\code{--snapshots}, \code{--video} & off & phase-space snapshots / animation (need \code{--save-phase}) \\
 \code{--no-anim} & off & skip the \file{plotting.py} phase-space animations \\
 \bottomrule
 \end{tabularx}
@@ -880,10 +924,17 @@ Argument & Default & Meaning \\
 \end{tabularx}
 \normalsize
 
-\section{Legacy files}
-From the earlier gradient-based and reduced-order-model work, not maintained and partly
-broken: \file{pic_simulation.py}, \file{optimize.py}, \file{losses.py}, \file{dataloader.py},
-\file{main_opt*.py}, \file{main_load*.py}, \file{main_data.py}, \file{main_train.py},
-\file{main_resp.py}, \file{main_zir*.py}, \file{mppi_tests*.ipynb}.
+\section{The archive}
+\file{archive/} holds what is not maintained; nothing in \file{src/} imports it.
+\begin{itemize}[before=\raggedright]
+  \item Code from the earlier gradient-based and reduced-order-model work, partly broken:
+        \file{pic_simulation.py}, \file{optimize.py}, \file{losses.py}, \file{dataloader.py},
+        \file{main_opt*.py}, \file{main_load*.py}, \file{main_data.py}, \file{main_train.py},
+        \file{main_resp.py}, \file{main_zir*.py}, \file{utils.py}, \file{save_frame.py},
+        \file{test.sh}, the notebooks \file{mppi_tests*.ipynb} and their figures \file{phase_*.png}.
+  \item \file{plots/}: figures made before the run folders (tracked; the guide still uses some).
+  \item \file{results_old/} and \file{logs/}: run data and Slurm logs from before 2026-11-27,
+        local only (not in git).
+\end{itemize}
 
 \end{document}

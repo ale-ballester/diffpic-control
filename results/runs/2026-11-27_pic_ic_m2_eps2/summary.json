@@ -1,0 +1,25 @@
+{
+ "mpc_wall_s": 385.959421368083,
+ "s_per_replan": 1.929797106840415,
+ "W_cost_modes_final": {
+  "mppi": 0.005013622343540192,
+  "uncontrolled": 8.501713752746582
+ },
+ "W_field_final": {
+  "mppi": 0.005595512688159943,
+  "uncontrolled": 8.550986289978027
+ },
+ "W_field_max": {
+  "mppi": 0.19303447008132935,
+  "uncontrolled": 8.550986289978027
+ },
+ "W_cost_modes_mean": {
+  "mppi": 0.014491493813693523,
+  "uncontrolled": 1.9947746992111206
+ },
+ "W_ext_mean": 0.008549395948648453,
+ "max_abs_E_ext": 0.13249878585338593,
+ "ess_mean": 102.4000015258789,
+ "elitist": true,
+ "frac_accepted_avg": 0.05999999865889549
+}

@@ -1,0 +1,27 @@
+{
+ "case": "track_preview",
+ "seed": 0,
+ "dt": 0.05,
+ "theta0": 3.141592653589793,
+ "T": 16.0,
+ "u_max": 40.0,
+ "horizon": 10,
+ "sigma": 20.0,
+ "gamma": 3.0,
+ "ess_frac": 0.1,
+ "n_samples": 1024,
+ "n_iter": 3,
+ "warmup_plans": 5,
+ "elitist": true,
+ "sigma_small": 2.0,
+ "small_frac": 0.5,
+ "cost": {
+  "ref_a": 0.0,
+  "ref_b": 3.141592653589793,
+  "ref_period": 4.0,
+  "w_u": 0.0001,
+  "w_terminal": 0.0,
+  "w_omega": 0.001,
+  "angle_cost": "quad"
+ }
+}

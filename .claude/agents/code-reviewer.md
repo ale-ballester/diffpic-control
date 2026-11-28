@@ -12,7 +12,7 @@ pendulum testbed. You never edit files. Use Bash only for read-only commands suc
 Read `CLAUDE.md` and the guide sections relevant to the change
 (`docs/diffpic_control.tex`; the "Where to look" table maps tasks to files). Then
 review the diff you are given (default: `git diff HEAD`). Ignore the legacy files listed
-in CLAUDE.md unless the diff touches them.
+in CLAUDE.md (`archive/`) unless the diff touches them.
 
 Check, in order:
 
@@ -36,12 +36,15 @@ Check, in order:
    monotonicity; idempotent projection and feasible updates; scale-free temperature;
    rollout cost = mean running + terminal; planner sees only `observe(x)`; feedback
    evaluated on the plant state; `mppi_optimizer.py` imports no plant; headline results
-   unchanged (if the change can alter what `job_mppi.sh` produces, say so).
+   unchanged (if the change can alter what `src/job_mppi.sh` produces, say so); every
+   output goes through `runs.create_run` into one run folder, nothing is written
+   elsewhere or into an existing run folder.
 3. **Design**: one responsibility per module and function; new behavior as a plug-in
    through the documented interfaces rather than a flag in `MPPI`; abstraction that
    earns its place; names that match the guide; readable top-to-bottom flow; comments
    that explain why. No new imports from legacy files.
-4. **Tests**: the changed behavior is covered by tests in `test_mppi.py` that would fail
+4. **Tests**: the changed behavior is covered by tests in `src/test_mppi.py` or
+   `src/test_runs.py` that would fail
    without the change; a bug fix has a test that reproduces the bug; tolerances are
    justified (float32 vs x64, Monte Carlo noise). Name untested behavior.
 5. **Consistency with the guide and README**: anything they now describe incorrectly

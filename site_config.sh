@@ -6,10 +6,11 @@
 #
 # Every job script starts with
 #   if [ -z "${SLURM_JOB_ID:-}" ]; then
-#       source "$(dirname "$0")/site_config.sh"; submit_self "$0" "$@"
+#       source "$(dirname "$0")/../site_config.sh"; submit_self "$0" "$@"
 #   fi
-# so `bash job_x.sh [flags]` submits itself with the account (and mail address) from
-# site.env, and inside the job (or inside an salloc allocation) the body runs directly.
+# (job scripts live in src/), so `bash src/job_x.sh [flags]` submits itself with the
+# account (and mail address) from site.env, and inside the job (or inside an salloc
+# allocation) the body runs directly.
 # #SBATCH lines cannot read variables, which is why the account is passed this way.
 
 SITE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -37,8 +38,8 @@ submit_self() {
     fi
     local opts=(--account="$SLURM_ACCOUNT")
     [ -n "${SLURM_MAIL_USER:-}" ] && opts+=(--mail-user="$SLURM_MAIL_USER")
-    # logs/ and results/ are relative to the submit directory: always the repository root.
+    # results/ (runs and logs) is relative to the submit directory: always the repository root.
     cd "$SITE_ROOT" || exit 1
-    mkdir -p logs
+    mkdir -p results/logs
     exec sbatch "${opts[@]}" "$script" "$@"
 }

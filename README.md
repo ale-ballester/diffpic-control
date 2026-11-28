@@ -8,7 +8,7 @@ particle-in-cell (PIC) plasma simulation.
 whole run (t = 0-20, in units of 1/omega_p) in every MPPI seed (6/6) and every plant initial
 condition tested (7/7, including strong seeded perturbations), beating a hand-tuned
 proportional feedback law in 11 of 12 distinct runs, always with less control energy. See [Results](#results)
-and `plots/1d1v/feedback_mppi/control_animation.mp4`.
+and `archive/plots/1d1v/feedback_mppi/control_animation.mp4`.
 
 ---
 
@@ -31,7 +31,10 @@ and `plots/1d1v/feedback_mppi/control_animation.mp4`.
 
 ## Repository layout
 
-| File | Role |
+The maintained code is in `src/`; everything runs from the repository root
+(`python src/<script>.py`, `bash src/job_*.sh`).
+
+| File (in `src/`) | Role |
 |---|---|
 | `mppi_optimizer.py` | Generic MPPI: sampling, temperature, update, receding-horizon loop, multi-GPU |
 | `pic_control.py` | 1D/2D electrostatic PIC simulator (`PICSimulation`) and `ParticleSubsample` (reduced planner view) |
@@ -46,18 +49,35 @@ and `plots/1d1v/feedback_mppi/control_animation.mp4`.
 | `pendulum.py` | Pendulum plant and cost, LQR and computed-torque baselines |
 | `run_pendulum.py` | Pendulum validation cases and hyperparameter sweeps |
 | `study_track.py` | Strong-motor reference-tracking study |
-| `test_mppi.py` | Test suite (23 tests) |
+| `test_mppi.py`, `test_runs.py` | Test suites (23 MPPI-stack tests; 9 run-folder tests) |
+| `runs.py` | Run folders `results/runs/<date>_<name>/` (see [Runs](#runs)) |
 | `plotting.py`, `plot_style.py` | Plotting suite and shared style |
-| `sim_config.py`, `params.json` | Simulation configurations (`1d1v`, `2d2v`) |
+| `sim_config.py`, `sim_params.json` | Simulation configurations (`1d1v`, `2d2v`) |
 | `job_mppi.sh`, `job_mppi_short.sh`, `job_pendulum.sh` | Slurm scripts (GPU production, GPU debug, CPU pendulum); run with `bash`, they submit themselves |
-| `site_config.sh`, `site.env.example` | Site settings loader and template (Slurm account, mail address go in the untracked `site.env`) |
 
-Legacy (from the earlier gradient-based / ROM work, not maintained and partly broken):
-`pic_simulation.py`, `optimize.py`, `losses.py`, `dataloader.py`, `main_opt*.py`,
-`main_load*.py`, `main_data.py`, `main_train.py`, `main_resp.py`, `main_zir*.py`, the
-`mppi_tests*.ipynb` notebooks.
+At the root: `site_config.sh`, `site.env.example` (site settings loader and template; the Slurm
+account and mail address go in the untracked `site.env`), `environment.yaml` (conda env
+`ctrl`), `docs/` (the guide, run log), `results/` (runs), `archive/`.
 
-Outputs go to `results/` (git-ignored); figures worth keeping are copied to `plots/`.
+`archive/` holds what is not maintained: the earlier gradient-based / ROM code (partly
+broken) and its notebooks, the figures made before the run folders (`archive/plots/`,
+still used by the guide), and, local only, the old run data (`archive/results_old/`) and
+Slurm logs (`archive/logs/`).
+
+### Runs
+
+Every experiment writes one folder `results/runs/<YYYY-MM-DD>_<name>/` (`src/runs.py`):
+
+| Path | Content | In git |
+|---|---|---|
+| `README.md` | what the run is: `--description`, date, commit, Slurm job, command; summary appended | yes |
+| `params.json` | every parameter | yes |
+| `summary.json` | headline numbers | yes |
+| `plots/` | every figure of the run | yes (not `*.mp4`) |
+| `data/` | arrays (`*.npz`) | no |
+
+A study over several runs (initial conditions, sweeps) is a run folder too. Slurm logs go
+to `results/logs/` (not in git).
 
 ---
 
@@ -164,7 +184,7 @@ sample's cost is averaged over E realisations.
 * **Diagnostics** (`with_history`): density, momentum and energy moments and the field for
   recorded particle histories, consumed by `plotting.make_plots`.
 
-Configuration `1d1v` (`params.json`): L = 10 pi, 400 cells, 100 000 particles, dt = 0.1,
+Configuration `1d1v` (`src/sim_params.json`): L = 10 pi, 400 cells, 100 000 particles, dt = 0.1,
 vb = 2.4, vth = 0.5. `linear_theory.py` solves the kinetic dispersion relation: only
 **m = 1 (growth rate 0.313)** and **m = 2 (0.224)** are linearly unstable, both purely
 growing; m = 3, 4 grow only through nonlinear coupling.
@@ -213,11 +233,11 @@ cost-mode field amplitude (used in some open-loop experiments).
 ## The working two-stream controller
 
 ```bash
-python main_mppi.py --feedback --stationary-gains --horizon-time 20 --n-samples 1024 \
+python src/main_mppi.py --feedback --stationary-gains --horizon-time 20 --n-samples 1024 \
     --sigma-gain 0.5 --sigma-small 0.1 --warmup-plans 10 --gain-init 0 --planner-ensemble 4
 ```
 
-(`bash job_mppi.sh` runs exactly this on a full GPU node and renders the animation.)
+(`bash src/job_mppi.sh` runs exactly this on a full GPU node and renders the animation.)
 
 | Ingredient | Setting | Why it is needed |
 |---|---|---|
@@ -237,7 +257,7 @@ unstable modes); small, irrelevant gains on the stable modes 3-4.
 
 ## Results
 
-Time-mean field energy in modes 1-4 over t = 0-20 (same initial state, `plots/1d1v/feedback_mppi/`):
+Time-mean field energy in modes 1-4 over t = 0-20 (same initial state, `archive/plots/1d1v/feedback_mppi/`):
 
 | Method | Runs at noise level | Time-mean energy |
 |---|---|---|
@@ -257,7 +277,7 @@ realisations (the instability grows from noise) and 3 seeded sinusoidal displace
 above the noise (`--eps-pos` in units of dx; 5 dx is a ~8 % density perturbation whose mode-1
 field is close to the actuator's per-mode limit). Time-mean field energy in modes 1-4, peak
 total field energy and mean external-field energy, t = 0-20
-(`plots/1d1v/ic_study/ic_study.json`, `energy_by_ic.png`):
+(`archive/plots/1d1v/ic_study/ic_study.json`, `energy_by_ic.png`):
 
 | Initial condition | MPPI mean | G = 1 mean | Uncontrolled mean | MPPI peak | G = 1 peak | Uncontrolled peak | MPPI control energy | G = 1 control energy |
 |---|---|---|---|---|---|---|---|---|
@@ -275,13 +295,13 @@ fixed G = 1 in 6/7 cases (up to 4x for the large perturbation) and uses less con
 in all 7. For seeded perturbations the peak is the initial field (both controllers start
 from the same state); MPPI then removes it faster. The reference-case run repeats MPPI seed 1
 of the seed study (identical result, 0.0046). Animation of the reference case:
-`plots/1d1v/feedback_mppi/control_animation.mp4`.
+`archive/plots/1d1v/feedback_mppi/control_animation.mp4`.
 
 ---
 
 ## Pendulum testbed
 
-`pendulum.py`, `run_pendulum.py`, `study_track.py`. Convention theta = 0 upright; RK4 with
+`src/pendulum.py`, `src/run_pendulum.py`, `src/study_track.py`. Convention theta = 0 upright; RK4 with
 zero-order-hold torque, optional friction, mass/length mismatch and disturbance. Cases:
 
 | Case | Task | Outcome |
@@ -293,7 +313,7 @@ zero-order-hold torque, optional friction, mass/length mismatch and disturbance.
 | `track_weak` | tracking with \|u\| <= 3 | limited by swing-up time; beats an energy+LQR baseline on its cost |
 | `mismatch` | swing-up with plant != model | succeeds (15.5 s) |
 
-Sweeps (`plots/pendulum/sweep/`): noise colour `gamma` is the decisive hyperparameter (white
+Sweeps (`archive/plots/pendulum/sweep/`): noise colour `gamma` is the decisive hyperparameter (white
 noise fails); gamma >= 3 with ESS/N = 0.1 succeeds in 5/5 seeds.
 
 ---
@@ -314,16 +334,20 @@ directly):
 
 ```bash
 module load conda && conda activate ctrl
-bash job_mppi.sh                      # recommended PIC controller + animation (regular QOS, 4 GPUs)
-bash job_mppi_short.sh <args>         # main_mppi.py in the GPU debug QOS (<= 30 min)
-bash job_pendulum.sh                  # tests + pendulum cases + sweeps (CPU debug QOS)
-python animate_pic.py results/pic/<run>   # needs a run with --save-phase N
-python run_feedback_baseline.py --gains 0.5,1,2
+bash src/job_mppi.sh [--name N --description "..."]  # recommended controller + animation (regular QOS, 4 GPUs)
+bash src/job_mppi_short.sh <args>     # main_mppi.py in the GPU debug QOS (<= 30 min)
+bash src/job_pendulum.sh              # tests + pendulum cases + sweeps (CPU debug QOS)
+bash src/job_pendulum.sh --cases track_preview   # only these pendulum cases
+python src/animate_pic.py results/runs/<run> [--stills-only]   # needs a run with --save-phase N
+python src/run_feedback_baseline.py --gains 0.5,1,2
 ```
 
-`main_mppi.py` writes `config.json`, `summary.json`, `results.npz`, `checkpoint.npz` (per
-chunk), `energy_comparison.png`, `mppi_diagnostics.png`, `feedback_gains.png` (feedback),
-and the `plotting.make_plots` suite for the controlled and uncontrolled runs. Main options:
+`main_mppi.py` writes its run folder (`--name`, `--description`): `README.md`,
+`params.json`, `summary.json`; `plots/energy_comparison.png`, `mppi_diagnostics.png`,
+`feedback_gains.png` (feedback), the `plotting.make_plots` suites `plots/mppi/` and
+`plots/uncontrolled/`, `phase_snapshots.png` (`--snapshots`) and `control_animation.mp4`
+(`--video`); `data/results.npz`, `checkpoint.npz` (per chunk), `phase.npz`
+(`--save-phase`). Main options:
 `--feedback --stationary-gains --gain-init --gain-max --sigma-gain`, `--horizon-time`,
 `--n-samples --n-iter --ess-frac --gamma --sigma --sigma-small --small-frac`,
 `--planner-particles --planner-ensemble`, `--u-max --actuator-norm --n-modes --cost-modes
@@ -337,7 +361,9 @@ preallocated pool; the conda environment's ffmpeg (with libx264) is needed for a
 
 ## Tests
 
-`python test_mppi.py` (runs on CPU and emulates 4 devices for the sharded path): coloured
+`python src/test_runs.py` (run folders; no JAX, login node, seconds).
+
+`python src/test_mppi.py` (runs on CPU and emulates 4 devices for the sharded path): coloured
 noise statistics, ESS bisection and affine invariance, projection/feasibility, multiple
 initial conditions, absolute-time costs, open-loop replay reproducing the closed loop,
 `n_apply` shifting, actuators (DC, amplitude norm, projection, feedback measurement and

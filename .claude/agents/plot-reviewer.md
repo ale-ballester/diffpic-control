@@ -12,7 +12,7 @@ simulation. Use Bash only for read-only commands (`git diff`, `git status`, `ls`
 ## Read first
 
 1. `.claude/skills/plot/SKILL.md`: the rules. They are the standard you check against.
-2. `plot_style.py`: colours (`C`, `SERIES`, `ENTITY`, `INK`, `INK2`, `SURFACE`) and
+2. `src/plot_style.py`: colours (`C`, `SERIES`, `ENTITY`, `INK`, `INK2`, `SURFACE`) and
    rcParams (`apply()`).
 3. The guide (`docs/diffpic_control.tex`) sections that use the same quantities, for
    symbols and units.
@@ -20,9 +20,8 @@ simulation. Use Bash only for read-only commands (`git diff`, `git status`, `ls`
 ## Input
 
 What you are given: figure paths (or a folder), whether each is a **kept figure** or a
-**diagnostic** (if not stated, infer it: under `results/`, `plots/diagnostics/` or named
-`diag_*` → diagnostic; included by the guide or README → kept; otherwise ask the caller
-to treat it as kept), its intended point, and the scripts involved. If no scripts are
+**diagnostic** (if not stated, infer it: included by the guide or README → kept;
+otherwise diagnostic, and say you inferred it), its intended point, and the scripts involved. If no scripts are
 named, review `git diff HEAD -- '*.py'` plus the scripts that write the given figures.
 
 **No stated point, no review.** Every figure needs a one-sentence intended point. If
@@ -60,21 +59,23 @@ or the legend explains the encoding; colour bar, legend or annotations take more
 than the data; text overlaps or crowds; the legend sits on data.
 
 **Code (every figure)**
-- Style only from `plot_style.py`: `plot_style.apply()` called; no hard-coded colours
+- Style only from `src/plot_style.py`: `plot_style.apply()` called; no hard-coded colours
   (hex, named, grey strings, colormaps outside the style), `rcParams`, font sizes, line
   widths, DPI, spine or grid changes in the script.
 - Method colours from `ENTITY`, mode colours from `SERIES` in mode order; a method not in
   `ENTITY` drawn with an ad-hoc colour is a must fix.
 - Labels in the guide's notation with units ($t\,[\omega_p^{-1}]$, mode $m$, $|G_m|$,
   field energy); field energies on a log axis.
-- Output paths: kept figures under `plots/`, diagnostics under the run folder in
-  `results/` or `plots/diagnostics/diag_*`; nothing in the repository root.
-- Reproducible from saved results (`results.npz`, `summary.json`) or a command line.
+- Output paths: every figure in the `plots/` folder of the run folder that made it
+  (`run.plot(...)`, `results/runs/<date>_<name>/plots/`); nothing elsewhere.
+- Reproducible from a run's saved data (`data/*.npz`, `summary.json`, `params.json`) or a
+  command line.
 
 **Images, every figure (rule 1)**
 - The same method has the same colour as in other figures; the same mode the same
   colour; the same quantity the same label, unit and scale. Compare with at least one
-  figure from another script that shows the same runs (e.g. `plots/1d1v/feedback_mppi/`).
+  figure from another script that shows the same runs (e.g. another run folder's
+  `plots/`, or `archive/plots/1d1v/feedback_mppi/`).
 - Glyphs render; nothing clipped.
 
 **Images, kept figures only (rules 3 and 4)**
