@@ -1,0 +1,163 @@
+# diffpic-control: MPPI control of particle-in-cell plasmas
+
+JAX/Equinox code that runs Model Predictive Path Integral (MPPI) control, validated on a
+torque-limited pendulum and applied to suppressing the electrostatic two-stream
+instability in a 1D1V particle-in-cell (PIC) simulation. The working controller is MPPI
+over constant per-mode complex *feedback gains* with a 20-unit horizon and a 4-subset
+planner ensemble (the recipe in `job_mppi.sh`).
+
+**The source of truth for the algorithm and code layout is `docs/diffpic_control.tex`**
+(PDF next to it). Before changing anything, read the relevant section. The table
+"Where to look" (`tab:where`, Code map section) maps tasks to files and functions;
+Appendix A lists every `main_mppi.py` option, Appendix B the `MPPI` constructor. Don't
+re-derive what the guide already explains. `README.md` carries the same material in
+short form; keep both in step.
+
+## Repository layout (root: ~/diffpic/diffpic-control)
+
+- `mppi_optimizer.py` — generic MPPI (`MPPI`: sampling, ESS temperature, update,
+  elitist acceptance, receding-horizon `run`/`mpc_chunk`, multi-GPU `shard_map`). It
+  imports no plant; plants, controllers and costs plug in through small interfaces
+  (guide, Interfaces section).
+- `pic_control.py` — PIC plant (`PICSimulation`) and the planner view
+  (`ParticleSubsample`). `control.py` — controllers (`FeedbackModeActuator`,
+  `FourierModeActuator`, `TrajectoryControl`). `costs.py` — `ModeEnergyCost`,
+  `FieldAmplitudeSigma`. `linear_theory.py` — two-stream dispersion relation.
+- Drivers: `main_mppi.py` (PIC experiments), `run_feedback_baseline.py`,
+  `animate_pic.py`, `plot_ic_study.py`, `plot_pic_summary.py`; pendulum:
+  `pendulum.py`, `run_pendulum.py`, `study_track.py`.
+- `params.json`, `sim_config.py` — simulation configurations (`1d1v`, `2d2v`).
+- `test_mppi.py` — the test suite (custom runner, `@test` decorator, PASS/FAIL per test).
+- `plotting.py` (plot suite of one run), `plot_style.py` (the one source of plot colours
+  and rcParams).
+- `job_mppi.sh`, `job_mppi_short.sh`, `job_pendulum.sh` — Slurm scripts.
+- `results/` — run data (git-ignored): `results/pic/<run>/`, `results/pendulum/...`.
+  `logs/` — Slurm logs `<job name>-<job id>.out` (git-ignored).
+- `plots/` — **tracked** figures worth keeping (`plots/1d1v/...`, `plots/pendulum/...`);
+  the guide includes figures from here (`../plots/...`).
+- `docs/` — the guide (`diffpic_control.tex`, `make -C docs`), and, created when first
+  needed, `decisions.md`, `run_log.md`, `runs/` (run summaries), `briefs/`.
+- `TODO.md` — pending items. Read it at the start of a session; when an item is done,
+  remove it and record the outcome in `docs/decisions.md` or `docs/run_log.md`.
+- **Legacy, do not maintain or extend** (earlier gradient-based / ROM work, partly
+  broken): `pic_simulation.py`, `optimize.py`, `losses.py`, `dataloader.py`,
+  `main_opt*.py`, `main_load*.py`, `main_data.py`, `main_train.py`, `main_resp.py`,
+  `main_zir*.py`, `utils.py`, `save_frame.py`, `mppi_tests*.ipynb`. Do not import them
+  from new code. No new Jupyter notebooks: experiments are scripts run on compute nodes
+  that save their plots.
+
+## How we work
+
+1. **Always propose a plan before implementing.** State the goal, files and functions
+   to touch, the design, the tests that define "done" (proposed by the `test-writer`
+   agent for any change in behavior), and any effect on the guide. Wait for my
+   approval. Small, obvious fixes (a typo, a one-line bug) can skip this; say so.
+2. **Test first (TDD).** Once the plan is approved, the `test-writer` agent writes the
+   approved tests in `test_mppi.py` and runs them; confirm they fail for the intended
+   reason (red). Then implement until they pass (green), and only then tidy up. A bug
+   fix starts with a test that reproduces the bug; a pure refactor with tests that pass
+   before and after. Documentation and script-only changes need no new tests.
+3. Keep changes scoped to the task. If you see something worth refactoring outside
+   the scope, mention it; don't do it.
+4. Verify before calling something done: `python -m py_compile` on touched files, then
+   the relevant level of `/regression-test` (always the full test suite after any
+   change to `mppi_optimizer.py`, `pic_control.py`, `control.py` or `costs.py`).
+5. Suggest a git commit at each working checkpoint with a clear message. Never push,
+   rebase or rewrite history without asking (I push from VS Code).
+6. When code behavior, CLI options, defaults, file locations or outputs change, update
+   the guide and README in the same task (`/sync-guide`).
+7. Record non-obvious design decisions (what, why, alternatives rejected) in
+   `docs/decisions.md`, one dated entry each.
+8. When I correct you on something that will come up again, or a workflow changes,
+   propose a specific edit to CLAUDE.md, a skill in .claude/skills/, or an agent in
+   .claude/agents/. Don't edit these files without my approval.
+
+## Design principles
+
+The code must be understandable and maintainable by humans, with a natural flow of
+ideas from top to bottom.
+
+- Small, composable `eqx.Module`s with one responsibility each (simulator, controller,
+  cost, planner view), connected by the interfaces in the guide: `step(x, n, u)`,
+  `control(n, params[, x])`, `control.project`, `running_cost`, `terminal_cost`,
+  `observe`. Prefer composition; new behavior is a new plug-in, not a flag inside
+  `MPPI`, unless it is part of the MPPI algorithm itself.
+- `mppi_optimizer.py` stays generic: it never imports a plant, controller or cost.
+- Abstraction must earn its place: introduce it to remove real duplication or to name
+  a real concept, not for hypothetical future use.
+- Names follow the guide's vocabulary (replan, horizon, nominal plan, elitist
+  acceptance, ESS, planner view, planner ensemble, stationary gains, cost modes), so
+  code and documentation read alike.
+- Functions do one thing and are short enough to read at once. Comments explain *why*
+  and cite the guide section; the code itself shows *what*.
+- JAX idioms: pure functions, no Python side effects inside jitted code, explicit PRNG
+  key splitting (never reuse a key), non-array configuration as
+  `eqx.field(static=True)`, batch axes explicit (samples × initial states × ensemble).
+- Write code that can be tested: logic that can stand alone (noise, weights, projection,
+  measurement, costs) belongs in small functions a test can call. If testing a
+  behavior needs code split out beyond the task's scope, propose it; don't do it.
+
+## Invariants: do not break these
+
+- **Sharded = unsharded.** Results with `mesh=` (samples sharded over devices) equal the
+  single-device path, with and without elitism (test `sharded_costs_match_unsharded`).
+- **Sample 0 is the unperturbed nominal plan**, and with `elitist=True` (the default) the
+  plan's predicted cost never increases within a replan.
+- **Feasibility.** `control.project` is an idempotent projection onto a box; the update
+  is a convex combination of projected samples, so every plan is feasible.
+- **Temperature is scale-free.** `ess_weights` picks λ by bisection so that the ESS is
+  `ess_frac * n_samples`; the weights are invariant to affine rescaling of the cost.
+  Never add a cost-scale-dependent temperature.
+- **Rollout cost** = mean of the running cost over the H stages + terminal cost (so
+  `w_terminal = 1` weighs the terminal state like H stages).
+- **Plant vs planner.** The planner sees only `observe(x)`; feedback controllers are
+  evaluated on the *plant* state when applied.
+- **Headline results.** The numbers in the README/guide Results tables come from the
+  commands in `job_mppi.sh` and the IC study. If a change alters what those commands
+  produce (beyond float noise across hardware), stop and tell me. The argparse
+  defaults of `main_mppi.py` are *not* the recommended configuration; `job_mppi.sh` is.
+- Normalised units `eps0 = m = q = 1`, `omega_p = 1`; times in 1/omega_p. float32 by
+  default (`--x64` for float64); the tests enable x64.
+- **Honest comparisons.** MPPI and baselines start from the same plant state (same
+  `--seed`); report control energy alongside field energy.
+
+## NERSC (Perlmutter) and Slurm
+
+- Environment: `module load conda && conda activate ctrl`.
+- Login nodes: editing, `py_compile`/import checks, plotting from saved results, the
+  guide build, and diagnostics of a few seconds. Anything that runs MPPI or the PIC
+  beyond that goes through Slurm: the job scripts, or `salloc` on the debug QOS. PIC
+  runs use GPU nodes (`job_mppi.sh`, `job_mppi_short.sh`); the pendulum and the test
+  suite use CPU nodes (`job_pendulum.sh`, `JAX_PLATFORMS=cpu`).
+- Submit with `sbatch <script> [extra main_mppi.py flags]` from the repository root
+  (logs go to `logs/`, relative to the submit directory). Reuse the constraint, QOS and
+  `srun` settings already in the scripts.
+- **Ask me before submitting any job**, and say what it runs and roughly how many
+  node-hours it uses (a GPU node is charged whole in the regular QOS). Never cancel jobs
+  you didn't submit in this session.
+- **No sensitive data in anything new that is committed or pushed.** Before every commit,
+  check the staged diff, including generated files (the guide PDF, `plots/*.json`), for:
+  account or allocation names, user names and e-mail addresses (other than the git
+  author line), absolute personal paths (use `$HOME`, `$PSCRATCH`, relative paths),
+  host names, tokens and keys, unpublished collaborator material. The job scripts
+  already contain the Slurm account and a mail address (see TODO.md); don't add more,
+  and don't copy them into docs. If something sensitive is about to be committed, stop
+  and tell me; never rewrite history without asking.
+- Monitor with `squeue --me` and `sacct -j <id> --format=JobID,State,Elapsed,ExitCode`;
+  logs in `logs/<job name>-<job id>.out`.
+
+## Quick reference
+
+- Recommended PIC controller + animation: `sbatch job_mppi.sh [flags]` (regular QOS, one
+  GPU node, ≤ 1 h; output `results/pic/<jobid>/`).
+- Quick GPU test: `sbatch job_mppi_short.sh --t-total 2 --no-anim` (debug QOS, ≤ 30 min).
+- Tests + pendulum cases + sweeps: `sbatch job_pendulum.sh` (CPU debug QOS).
+- Tests only: `JAX_PLATFORMS=cpu python test_mppi.py` on a CPU compute node.
+- Outputs of `main_mppi.py` (`--out`): `config.json`, `summary.json`, `results.npz`,
+  `checkpoint.npz`, `energy_comparison.png`, `mppi_diagnostics.png`,
+  `feedback_gains.png`, `mppi/` and `uncontrolled/` plot suites.
+- Build the guide: `export PATH=/global/common/software/nersc9/texlive/2024/bin/x86_64-linux:$PATH; make -C docs`
+  (`module load texlive` does not set PATH in a non-interactive shell). Commit the `.tex`
+  first, then rebuild so the title page stamps a clean hash, then commit the PDF.
+- Make or change a figure: `/plot`; check it with the `plot-reviewer` agent.
+- Analyze a run: `/analyze-run`. Submit a job: `/submit-job`.
