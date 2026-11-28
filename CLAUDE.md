@@ -30,7 +30,9 @@ short form; keep both in step.
 - `test_mppi.py` — the test suite (custom runner, `@test` decorator, PASS/FAIL per test).
 - `plotting.py` (plot suite of one run), `plot_style.py` (the one source of plot colours
   and rcParams).
-- `job_mppi.sh`, `job_mppi_short.sh`, `job_pendulum.sh` — Slurm scripts.
+- `job_mppi.sh`, `job_mppi_short.sh`, `job_pendulum.sh` — Slurm scripts (submit with
+  `bash`, they submit themselves). `site_config.sh` loads `site.env` (untracked: Slurm
+  account, mail address; template `site.env.example`).
 - `results/` — run data (git-ignored): `results/pic/<run>/`, `results/pendulum/...`.
   `logs/` — Slurm logs `<job name>-<job id>.out` (git-ignored).
 - `plots/` — **tracked** figures worth keeping (`plots/1d1v/...`, `plots/pendulum/...`);
@@ -129,9 +131,16 @@ ideas from top to bottom.
   beyond that goes through Slurm: the job scripts, or `salloc` on the debug QOS. PIC
   runs use GPU nodes (`job_mppi.sh`, `job_mppi_short.sh`); the pendulum and the test
   suite use CPU nodes (`job_pendulum.sh`, `JAX_PLATFORMS=cpu`).
-- Submit with `sbatch <script> [extra main_mppi.py flags]` from the repository root
-  (logs go to `logs/`, relative to the submit directory). Reuse the constraint, QOS and
-  `srun` settings already in the scripts.
+- **Site settings** live in the untracked `site.env` at the repository root (template
+  `site.env.example`): `SLURM_ACCOUNT` (required) and `SLURM_MAIL_USER` (optional).
+  `site_config.sh` loads it; an environment variable of the same name wins. No script,
+  doc or commit names the account or the mail address.
+- Submit a job script with `bash <script> [extra flags]`, not `sbatch`: outside Slurm
+  the script sources `site_config.sh` and submits itself (`submit_self`) with
+  `--account` (and `--mail-user`) from `site.env`, from the repository root, so logs
+  land in `logs/`. Inside an `salloc` allocation (`SLURM_JOB_ID` set) the same command
+  runs the body directly. A new job script copies this guard, and the constraint, QOS
+  and `srun` settings of the closest existing script.
 - **Ask me before submitting any job**, and say what it runs and roughly how many
   node-hours it uses (a GPU node is charged whole in the regular QOS). Never cancel jobs
   you didn't submit in this session.
@@ -139,19 +148,20 @@ ideas from top to bottom.
   check the staged diff, including generated files (the guide PDF, `plots/*.json`), for:
   account or allocation names, user names and e-mail addresses (other than the git
   author line), absolute personal paths (use `$HOME`, `$PSCRATCH`, relative paths),
-  host names, tokens and keys, unpublished collaborator material. The job scripts
-  already contain the Slurm account and a mail address (see TODO.md); don't add more,
-  and don't copy them into docs. If something sensitive is about to be committed, stop
-  and tell me; never rewrite history without asking.
+  host names, tokens and keys, unpublished collaborator material. Site values go in
+  `site.env`, never in a tracked file. Older commits (and `origin/main`) still contain
+  the account, a mail address and home paths (TODO.md). If something sensitive is about
+  to be committed, stop and tell me; never rewrite history without asking.
 - Monitor with `squeue --me` and `sacct -j <id> --format=JobID,State,Elapsed,ExitCode`;
   logs in `logs/<job name>-<job id>.out`.
 
 ## Quick reference
 
-- Recommended PIC controller + animation: `sbatch job_mppi.sh [flags]` (regular QOS, one
+- First time on a machine: `cp site.env.example site.env` and fill it in.
+- Recommended PIC controller + animation: `bash job_mppi.sh [flags]` (regular QOS, one
   GPU node, ≤ 1 h; output `results/pic/<jobid>/`).
-- Quick GPU test: `sbatch job_mppi_short.sh --t-total 2 --no-anim` (debug QOS, ≤ 30 min).
-- Tests + pendulum cases + sweeps: `sbatch job_pendulum.sh` (CPU debug QOS).
+- Quick GPU test: `bash job_mppi_short.sh --t-total 2 --no-anim` (debug QOS, ≤ 30 min).
+- Tests + pendulum cases + sweeps: `bash job_pendulum.sh` (CPU debug QOS).
 - Tests only: `JAX_PLATFORMS=cpu python test_mppi.py` on a CPU compute node.
 - Outputs of `main_mppi.py` (`--out`): `config.json`, `summary.json`, `results.npz`,
   `checkpoint.npz`, `energy_comparison.png`, `mppi_diagnostics.png`,

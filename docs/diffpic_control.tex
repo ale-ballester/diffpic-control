@@ -210,9 +210,10 @@ conditions the recommended controller suppresses the instability in 7/7 (Table~\
 \begin{lstlisting}[language=bash]
 module load conda && conda activate ctrl            # Perlmutter environment
 
-sbatch job_mppi.sh                 # recommended PIC controller + animation (4 GPUs, ~15 min)
-sbatch job_mppi_short.sh <args>    # main_mppi.py in the GPU debug queue (<= 30 min)
-sbatch job_pendulum.sh             # tests + pendulum validation (CPU node)
+cp site.env.example site.env       # once: Slurm account (and mail address)
+bash job_mppi.sh                   # recommended PIC controller + animation (4 GPUs, ~15 min)
+bash job_mppi_short.sh <args>      # main_mppi.py in the GPU debug queue (<= 30 min)
+bash job_pendulum.sh               # tests + pendulum validation (CPU node)
 python test_mppi.py                # test suite (CPU is fine)
 make -C docs                       # rebuild this document
 \end{lstlisting}
@@ -730,11 +731,21 @@ time-varying references; \code{freeze_cost_time} selects reactive vs preview tra
 \toprule
 Script & What it does \\
 \midrule
-\file{job_mppi.sh} & Regular QOS, one full GPU node (4 A100). Runs the recommended controller, then \file{animate_pic.py}. Extra arguments are appended (later flags win), e.g.\ \code{sbatch job_mppi.sh --seed 3}. Output in \code{results/pic/<jobid>/}. \\
-\file{job_mppi_short.sh} & GPU debug QOS ($\le$30\,min) for quick tests: \code{sbatch job_mppi_short.sh --t-total 2 --no-anim}. \\
+\file{job_mppi.sh} & Regular QOS, one full GPU node (4 A100). Runs the recommended controller, then \file{animate_pic.py}. Extra arguments are appended (later flags win), e.g.\ \code{bash job_mppi.sh --seed 3}. Output in \code{results/pic/<jobid>/}. \\
+\file{job_mppi_short.sh} & GPU debug QOS ($\le$30\,min) for quick tests: \code{bash job_mppi_short.sh --t-total 2 --no-anim}. \\
 \file{job_pendulum.sh} & CPU debug QOS: tests, pendulum cases, parallel hyperparameter sweeps. \\
 \bottomrule
 \end{tabularx}
+
+\textbf{Site settings.} The Slurm account and the address for job e-mails are not in the
+repository. They live in the untracked \file{site.env} at the repository root (copy
+\file{site.env.example}): \code{SLURM_ACCOUNT} (required) and \code{SLURM_MAIL_USER}
+(optional); an environment variable of the same name overrides the file. Start each job
+script with \code{bash <script> [flags]}: outside Slurm it sources \file{site_config.sh}
+and submits itself (\code{submit_self}) with \code{--account} and \code{--mail-user},
+from the repository root so that logs land in \code{logs/}. Inside an \code{salloc}
+allocation the same command runs the job body directly. A new job script copies this
+guard instead of an \texttt{\#SBATCH -A} line.
 
 \textbf{Environment.} Conda env \code{ctrl} (JAX 0.10 with CUDA 13). float32 by default
 (\code{--x64} for float64); XLA's BFC allocator with a 90\,\% pre-allocated pool; the conda

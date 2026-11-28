@@ -49,7 +49,8 @@ and `plots/1d1v/feedback_mppi/control_animation.mp4`.
 | `test_mppi.py` | Test suite (23 tests) |
 | `plotting.py`, `plot_style.py` | Plotting suite and shared style |
 | `sim_config.py`, `params.json` | Simulation configurations (`1d1v`, `2d2v`) |
-| `job_mppi.sh`, `job_mppi_short.sh`, `job_pendulum.sh` | Slurm scripts (GPU production, GPU debug, CPU pendulum) |
+| `job_mppi.sh`, `job_mppi_short.sh`, `job_pendulum.sh` | Slurm scripts (GPU production, GPU debug, CPU pendulum); run with `bash`, they submit themselves |
+| `site_config.sh`, `site.env.example` | Site settings loader and template (Slurm account, mail address go in the untracked `site.env`) |
 
 Legacy (from the earlier gradient-based / ROM work, not maintained and partly broken):
 `pic_simulation.py`, `optimize.py`, `losses.py`, `dataloader.py`, `main_opt*.py`,
@@ -216,7 +217,7 @@ python main_mppi.py --feedback --stationary-gains --horizon-time 20 --n-samples 
     --sigma-gain 0.5 --sigma-small 0.1 --warmup-plans 10 --gain-init 0 --planner-ensemble 4
 ```
 
-(`sbatch job_mppi.sh` runs exactly this on a full GPU node and renders the animation.)
+(`bash job_mppi.sh` runs exactly this on a full GPU node and renders the animation.)
 
 | Ingredient | Setting | Why it is needed |
 |---|---|---|
@@ -299,11 +300,23 @@ noise fails); gamma >= 3 with ESS/N = 0.1 succeeds in 5/5 seeds.
 
 ## Running on Perlmutter
 
+**Site settings (once per machine).** The job scripts need your Slurm account, which the
+repository does not record. Copy the template and fill it in:
+
+```bash
+cp site.env.example site.env     # SLURM_ACCOUNT (required), SLURM_MAIL_USER (optional)
+```
+
+`site.env` is git-ignored. `site_config.sh` reads it; an environment variable of the same
+name overrides the file. The job scripts are started with `bash` and submit themselves
+with that account (inside an `salloc` allocation the same command runs the job body
+directly):
+
 ```bash
 module load conda && conda activate ctrl
-sbatch job_mppi.sh                    # recommended PIC controller + animation (regular QOS, 4 GPUs)
-sbatch job_mppi_short.sh <args>       # main_mppi.py in the GPU debug QOS (<= 30 min)
-sbatch job_pendulum.sh                # tests + pendulum cases + sweeps (CPU debug QOS)
+bash job_mppi.sh                      # recommended PIC controller + animation (regular QOS, 4 GPUs)
+bash job_mppi_short.sh <args>         # main_mppi.py in the GPU debug QOS (<= 30 min)
+bash job_pendulum.sh                  # tests + pendulum cases + sweeps (CPU debug QOS)
 python animate_pic.py results/pic/<run>   # needs a run with --save-phase N
 python run_feedback_baseline.py --gains 0.5,1,2
 ```

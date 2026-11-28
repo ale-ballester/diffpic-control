@@ -4,17 +4,20 @@
 # phase-space animation. MPPI samples are sharded across all 4 A100s (shard_map); in the
 # regular QOS the whole node is charged anyway, so all GPUs are used.
 # Extra arguments are appended (later flags override earlier ones), e.g.
-#   sbatch job_mppi.sh --seed 3 --t-total 30
+#   bash job_mppi.sh --seed 3 --t-total 30
 #SBATCH -N 1
 #SBATCH -C gpu
 #SBATCH -G 4
 #SBATCH -q regular
 #SBATCH -J pic_mppi
-#SBATCH -A m4296
 #SBATCH -t 01:00:00
 #SBATCH -o logs/%x-%j.out
-#SBATCH --mail-user=alejo.ballester@gmail.com
 #SBATCH --mail-type=ALL
+
+# Outside Slurm: load site.env and submit this script with the site account (site_config.sh).
+if [ -z "${SLURM_JOB_ID:-}" ]; then
+    source "$(dirname "$0")/site_config.sh"; submit_self "$0" "$@"
+fi
 
 module load conda
 conda activate ctrl

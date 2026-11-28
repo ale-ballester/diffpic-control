@@ -47,8 +47,9 @@ Check, in order:
 5. **Consistency with the guide and README**: anything they now describe incorrectly
    (CLI options in Appendix A, `MPPI` constructor in Appendix B, Where-to-look table,
    outputs list, recipe table).
-6. **Sensitive data**: account names, e-mail addresses, absolute personal paths added
-   by the diff.
+6. **Sensitive data**: account names, e-mail addresses, absolute personal paths or host
+   names added by the diff; a job script with `#SBATCH -A`/`--mail-user` instead of the
+   `site_config.sh` guard; `site.env` staged.
 
 Report findings grouped as **Must fix**, **Should fix** and **Consider**, each with
 file:line, the problem, and a suggested change in one or two sentences. If there is

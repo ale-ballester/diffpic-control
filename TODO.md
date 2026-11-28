@@ -12,7 +12,8 @@ Pending work, in no particular order. Each item says what and why; plan it (CLAU
 
 ## Code and infrastructure
 
-- **Sensitive data in tracked files**: `job_mppi.sh`, `job_mppi_short.sh` and `job_pendulum.sh` contain the Slurm account and `job_mppi.sh` a mail address; `origin/main` also has absolute home paths (old job scripts, `slurm-52363629.out`). Decide whether to move site values to an untracked `site.env` (as in grid-interlacing) and whether the history needs attention. Do not rewrite history without a decision.
+- **Sensitive data in git history**: the account and mail address now live in the untracked `site.env`, but earlier commits (including `origin/main`) still contain them in the job scripts, plus absolute home paths (old job scripts, `slurm-52363629.out`) and two author lines with Perlmutter host names. Decide whether the history needs attention (it is already on GitHub, so treat the values as disclosed either way). Do not rewrite history without a decision.
+- **`slurm-52363629.out`** (tracked) contains absolute home paths; remove it from the tree.
 - **Regression reference**: there is no bit-identical or short-run reference for the PIC/MPPI path. Consider a CPU script that runs a small fixed problem (`_small_pic`-sized, fixed keys, `JAX_PLATFORMS=cpu`, x64) and compares a checksum or a few `summary.json` numbers with a stored reference.
 - **Test runner**: `test_mppi.py` always runs all tests; a name filter (`python test_mppi.py <substring>`) would make the TDD red/green loop cheaper.
 - **Plot style**: several scripts hard-code font sizes, line widths and colours; `plotting.py` does not use `plot_style.py`; `plot_pic_summary.py` draws the G = 1 feedback baseline with `ENTITY["Computed torque"]` (needs its own `ENTITY` entry).
