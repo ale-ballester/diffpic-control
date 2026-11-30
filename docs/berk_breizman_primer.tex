@@ -1,0 +1,881 @@
+% =============================================================================
+%  Berk--Breizman control primer: the physics, engineering and control background
+%  for the berk-breizman work (MPPI control of fast-ion-driven Alfven eigenmodes).
+%  Build:  make -C docs      (see docs/Makefile)
+% =============================================================================
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[margin=2.2cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{inconsolata}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{caption}
+\usepackage{float}
+\usepackage{xcolor}
+\usepackage[most]{tcolorbox}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,shapes.misc,fit,backgrounds,calc,decorations.pathreplacing}
+\usepackage[colorlinks=true,linkcolor=cblue,urlcolor=cblue,citecolor=cblue]{hyperref}
+
+\IfFileExists{version.tex}{\input{version.tex}}{\newcommand{\gitcommit}{unknown}\newcommand{\builddate}{\today}}
+
+% ---------------------------------------------------------------- colours (as in the guide)
+\definecolor{cblue}{HTML}{2A78D6}
+\definecolor{corange}{HTML}{EB6834}
+\definecolor{caqua}{HTML}{1BAF7A}
+\definecolor{cyellow}{HTML}{EDA100}
+\definecolor{cmagenta}{HTML}{E87BA4}
+\definecolor{cviolet}{HTML}{6250D6}
+\definecolor{ink2}{HTML}{52514E}
+\definecolor{surface}{HTML}{F4F3F0}
+
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\newcommand{\file}[1]{\textcolor{cblue}{\texttt{\detokenize{#1}}}}
+
+\newtcolorbox{keybox}[1][]{colback=cblue!5,colframe=cblue,boxrule=0.6pt,arc=2pt,
+  left=6pt,right=6pt,top=4pt,bottom=4pt,fonttitle=\bfseries,title=#1}
+\newtcolorbox{warnbox}[1][]{colback=corange!6,colframe=corange,boxrule=0.6pt,arc=2pt,
+  left=6pt,right=6pt,top=4pt,bottom=4pt,fonttitle=\bfseries,title=#1}
+\newtcolorbox{intuition}[1][Intuition]{colback=caqua!6,colframe=caqua!80!black,boxrule=0.6pt,arc=2pt,
+  left=6pt,right=6pt,top=4pt,bottom=4pt,fonttitle=\bfseries,title=#1}
+
+\tikzset{
+  >={Stealth[length=2.2mm]},
+  box/.style={draw=ink2, rounded corners=2pt, align=center, minimum height=8mm,
+              inner sep=4pt, fill=white, font=\small},
+  plant/.style={box, fill=caqua!12, draw=caqua!80!black},
+  plan/.style={box, fill=cblue!10, draw=cblue},
+  act/.style={box, fill=corange!12, draw=corange},
+  sens/.style={box, fill=cviolet!8, draw=cviolet},
+  flow/.style={->, thick, draw=ink2},
+  note/.style={font=\footnotesize\itshape, text=ink2, align=center},
+}
+
+\setlist{itemsep=2pt, topsep=3pt}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt}
+
+\newcommand{\gL}{\gamma_L}
+\newcommand{\gd}{\gamma_d}
+\newcommand{\Pphi}{P_\varphi}
+
+\title{\textbf{Controlling fast-ion-driven Alfv\'en eigenmodes}\\[2pt]
+  \large A primer on the Berk--Breizman model, tokamak diagnostics and actuators,
+  observers, and MPPI with a belief}
+\author{diffpic-control, branch \texttt{berk-breizman}}
+\date{Commit \texttt{\gitcommit} \quad$\cdot$\quad built \builddate}
+
+\begin{document}
+\maketitle
+
+\begin{keybox}[What this document is for]
+Background for the Berk--Breizman (BB) control project, written for someone who knows MPPI and
+kinetic simulation but is new to tokamaks and fast ions. It aims at \emph{intuition}: what the
+physics is, which numbers matter, what a real machine (DIII-D) can measure and actuate, and how
+these pieces become a control problem that MPPI can solve. Equations are kept to the ones that
+carry an idea. The interactive page \file{docs/berk_breizman_explorer.html} runs the same 1D model
+in a browser; open it alongside Part~\ref{part:physics}.
+
+\textbf{Part~\ref{part:physics}}: fast ions, Alfv\'en eigenmodes and the BB model.
+\textbf{Part~\ref{part:machine}}: diagnostics, actuators and time scales in a DIII-D-like machine.
+\textbf{Part~\ref{part:control}}: the control problem, observers, MPPI with a belief, the objective,
+and the choices still open. Every section ends with what it means for the code.
+Numbers marked $\approx$ are order-of-magnitude values for orientation, not design data.
+\end{keybox}
+
+\tableofcontents
+\clearpage
+
+% =============================================================================
+\part{Physics: fast ions and Alfv\'en eigenmodes}
+\label{part:physics}
+% =============================================================================
+
+\section{Why this problem matters}
+
+A tokamak confines a hot plasma ($T\sim 10$\,keV) in a torus with a strong magnetic field. It is
+heated by injecting \textbf{fast ions}: neutral-beam ions at 80\,keV in DIII-D, and in a
+reactor the 3.5\,MeV $\alpha$ particles from D--T fusion. Fast ions are meant to stay
+confined long enough to slow down and give their energy to the bulk plasma.
+
+Fast ions move at speeds comparable to the \textbf{Alfv\'en speed}, the speed of waves along the
+magnetic field lines. They can resonate with, and drive unstable, \textbf{Alfv\'en eigenmodes}
+(AEs): global magnetic oscillations of the plasma at $\sim$100\,kHz. An unstable AE kicks
+resonant fast ions outward. The consequences are:
+\begin{itemize}
+  \item \textbf{lost heating}: ions that leave before slowing down do not heat the plasma (in DIII-D,
+        AE activity can reduce the neutron rate, a proxy for confined beam ions, by tens of percent);
+  \item \textbf{wall damage}: lost ions hit the first wall in localised spots; in a reactor
+        concentrated $\alpha$ losses of a few percent can exceed what the wall tolerates;
+  \item \textbf{degraded current drive and profiles}, since beams also drive current and rotation.
+\end{itemize}
+Fast-ion-driven instabilities are expected in ITER and every reactor, where they cannot be avoided
+by design alone. Controlling them, or at least steering them into benign behaviour, is an open
+problem with real experiments behind it (Section~\ref{sec:realcontrol}).
+
+\section{The tokamak in five quantities}
+\label{sec:tokamak}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=1.0]
+  % --- poloidal cross-section (left)
+  \begin{scope}
+    \draw[ink2, line width=1.2pt] (0,0) ellipse (1.55 and 2.35);           % wall
+    \foreach \s in {0.25,0.45,0.65,0.85}{
+      \draw[ink2!45] (0.08*\s,0) ellipse ({1.3*\s} and {2.0*\s});          % flux surfaces
+    }
+    \draw[cblue, line width=1.4pt] (0.04,0) ellipse (0.78 and 1.2);        % mode surface
+    \node[font=\footnotesize, text=cblue, align=left] at (2.75,1.65) {mode at\\$q=(m{+}\tfrac12)/n$};
+    \draw[cblue, ->] (2.15,1.5) -- (0.72,0.55);
+    % Mirnov coils (outboard + some poloidal)
+    \foreach \a in {-55,-35,-15,0,15,35,55,90,-90,130,180,-130}{
+      \fill[cviolet] ({1.55*cos(\a)},{2.35*sin(\a)}) circle (2.1pt);
+    }
+    \node[font=\footnotesize, text=cviolet, align=left] at (2.85,-1.2) {Mirnov coils\\on the wall};
+    \draw[cviolet, ->] (2.2,-1.05) -- (1.55,-0.75);
+    % coordinates
+    \draw[->, thick] (0,0) -- (0.95,0.6) node[pos=1.12, font=\footnotesize]{$r$};
+    \draw[->] (0.6,0) arc (0:32:0.6) node[midway, right, font=\footnotesize]{$\theta$};
+    \fill (0,0) circle (1.2pt);
+    \node[font=\footnotesize, below] at (0,-2.4) {poloidal cross-section};
+    \node[font=\footnotesize, text=ink2] at (-1.05,0) {in};
+    \node[font=\footnotesize, text=ink2] at (1.2,0) {out};
+  \end{scope}
+  % --- top view (right)
+  \begin{scope}[xshift=7.4cm]
+    \draw[ink2, line width=1.2pt] (0,0) circle (2.1);
+    \draw[ink2, line width=1.2pt] (0,0) circle (0.9);
+    \draw[ink2!45, dashed] (0,0) circle (1.5);
+    \foreach \p in {0,40,70,130,175,205,250,300,320}{
+      \fill[cviolet] ({2.1*cos(\p)},{2.1*sin(\p)}) circle (2.1pt);
+    }
+    \draw[->, thick] (0,0) -- (1.5,0) node[midway, below, font=\footnotesize]{$R_0$};
+    \draw[->] (0.6,0) arc (0:50:0.6) node[midway, right, font=\footnotesize]{$\varphi$};
+    \node[font=\footnotesize, below] at (0,-2.4) {top view: toroidal array (irregular $\varphi_j$)};
+  \end{scope}
+\end{tikzpicture}
+\caption{Geometry. Poloidal angle $\theta$ goes the short way round, toroidal angle $\varphi$ the
+long way. Nested \emph{flux surfaces} (grey) are labelled by minor radius $r$ (or poloidal flux
+$\psi$). An AE lives near one surface (blue) and peaks on the outboard side. Mirnov coils sit on the
+vessel wall: poloidal arrays resolve $m$, toroidal arrays resolve $n$.}
+\label{fig:geometry}
+\end{figure}
+
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{0.27\linewidth} >{\raggedright\arraybackslash}X}
+\toprule
+Quantity & Meaning and DIII-D value ($\approx$) \\
+\midrule
+Major and minor radius $R_0$, $a$ & 1.67\,m and 0.67\,m. Aspect ratio $R_0/a\approx2.5$. \\
+Toroidal field $B$ & up to $\approx 2.2$\,T. \\
+Safety factor $q(r)$ & toroidal turns per poloidal turn of a field line; $q\approx1$ on axis,
+  3--5 at the edge. Its profile (monotonic or with a minimum $q_{\min}$, ``reversed shear'')
+  decides which AEs exist and where. \\
+Density, temperature & $n_e\approx 3$--$6\times10^{19}$\,m$^{-3}$, $T_e\approx$ 1--4\,keV. \\
+Mode numbers $(m,n)$ & perturbations $\propto e^{i(m\theta - n\varphi - \omega t)}$; for AEs in
+  DIII-D, $n\approx 2$--6. \\
+\bottomrule
+\end{tabularx}
+
+\textbf{What it means for the code.} The 1D BB model has no geometry. Geometry enters only through
+the sensor model (where coils sit relative to the mode, Section~\ref{sec:mirnov}) and the loss
+model (which kicked ions reach the wall, Section~\ref{sec:objective}).
+
+\section{Fast ions: sources, slowing down, orbits}
+\label{sec:fastions}
+
+\textbf{Sources.} Neutral beam injection (NBI) shoots fast neutral atoms, which are ionised inside
+the plasma and become fast ions at the beam energy (80\,keV deuterium in DIII-D). Fusion $\alpha$s
+are born at 3.5\,MeV isotropically. Both create a \emph{fast-ion population}: a small density
+(a few percent of $n_e$) with a large pressure fraction.
+
+\textbf{Slowing down.} Fast ions lose energy mostly to electrons, on the slowing-down time
+\begin{equation}
+  \tau_s \propto \frac{T_e^{3/2}}{n_e}, \qquad \tau_s\approx 50\text{--}200\,\text{ms in DIII-D}.
+\end{equation}
+This is the \textbf{drag} in BB (coefficient $\nu_f$) and it is the slowest relevant clock in the
+problem. Two consequences matter for control: a change in beam power changes the fast-ion
+distribution only over $\sim\tau_s$, and heating the electrons (ECH) \emph{lengthens} $\tau_s$
+and so weakens drag. Pitch-angle scattering on ions, plus scattering by background turbulence,
+gives \textbf{diffusion} ($\nu_d$).
+
+\textbf{Orbits and constants of motion.} Fast ions follow field lines but drift across them, with
+drift-orbit widths of centimetres for beam ions. Passing ions circulate the long way; trapped ions
+bounce on the outboard side (``banana'' orbits). Without perturbations an orbit is fixed by three
+constants: energy $E$, magnetic moment $\mu$ (perpendicular energy over $B$), and the
+\textbf{toroidal canonical momentum}
+\begin{equation}
+  \Pphi = m R v_\varphi - Z e\,\psi,
+\end{equation}
+where $\psi$ is the poloidal magnetic flux, a radial coordinate. Because the $Ze\psi$ term dominates
+for ions, \emph{$\Pphi$ is essentially the radial position of the orbit}. A change of $\Pphi$ is a
+radial step. This one fact connects the abstract 1D model to wall losses.
+
+Each orbit has characteristic frequencies: the poloidal transit (or bounce) frequency $\omega_\theta$
+and the toroidal precession/transit frequency $\omega_\varphi$.
+
+\section{Alfv\'en waves, the continuum and the gap modes}
+\label{sec:alfven}
+
+\textbf{Shear Alfv\'en waves} are transverse oscillations of field lines, like waves on a string under
+tension $B^2/\mu_0$ with mass density $\rho$. They propagate along $\mathbf B$ at the Alfv\'en speed
+\begin{equation}
+  v_A = \frac{B}{\sqrt{\mu_0\, n_i m_i}} \approx 5\times10^{6}\,\text{m/s (DIII-D)},\qquad
+  \omega = k_\parallel v_A,\qquad k_\parallel(r) = \frac{n - m/q(r)}{R_0}.
+\end{equation}
+
+\textbf{The continuum.} Each flux surface has its own $\omega_A(r)=|k_\parallel(r)|\,v_A(r)$. A
+perturbation whose frequency matches $\omega_A$ somewhere is \emph{phase-mixed} at that radius: its
+energy is absorbed locally. This is \textbf{continuum damping}. A global mode can only survive at a
+frequency that does not hit the continuum anywhere.
+
+\textbf{The toroidicity gap.} In a torus, harmonics $m$ and $m{+}1$ couple, because the field
+strength varies as $1/R$ poloidally. Where their continua would cross, at $q=(m+\tfrac12)/n$, the
+coupling opens a gap (Fig.~\ref{fig:continuum}). A discrete global mode lives inside it: the
+\textbf{toroidal Alfv\'en eigenmode} (TAE), at
+\begin{equation}
+  \omega_{\text{TAE}} \approx \frac{v_A}{2 q R_0},\qquad f_{\text{TAE}}\approx 50\text{--}250\,\text{kHz in DIII-D}.
+\end{equation}
+Its fixed frequency comes from the equilibrium, not from the fast ions; the fast ions only
+drive it. In reversed-shear plasmas a second family lives near $q_{\min}$: the \textbf{RSAE}
+(Alfv\'en cascade), whose frequency sweeps as $q_{\min}$ evolves.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=9cm, y=4.2cm, declare function={
+    qq(\r)=1+2*\r*\r;
+    c1(\r)=abs(1-1/qq(\r));
+    c2(\r)=abs(1-2/qq(\r));
+    lo(\r)=(c1(\r)+c2(\r))/2 - sqrt(((c1(\r)-c2(\r))/2)^2 + 0.0036);
+    hi(\r)=(c1(\r)+c2(\r))/2 + sqrt(((c1(\r)-c2(\r))/2)^2 + 0.0036);
+  }]
+  \draw[->] (0,0) -- (1.05,0) node[right, font=\small]{$r/a$};
+  \draw[->] (0,0) -- (0,1.12) node[above, font=\small]{$\omega R_0/v_A$};
+  \draw[ink2!50, dashed, domain=0.02:1, samples=80, smooth] plot (\x,{c1(\x)});
+  \draw[ink2!50, dashed, domain=0.02:1, samples=80, smooth] plot (\x,{c2(\x)});
+  \draw[caqua!80!black, thick, domain=0.02:1, samples=120, smooth] plot (\x,{lo(\x)});
+  \draw[caqua!80!black, thick, domain=0.02:1, samples=120, smooth] plot (\x,{hi(\x)});
+  \fill[cblue!12] (0.2,0.3333-0.06) rectangle (0.9,0.3333+0.06);
+  \draw[cblue, line width=1.6pt] (0.3,0.3333) -- (0.75,0.3333);
+  \node[font=\footnotesize, text=cblue, anchor=west] at (0.76,0.37) {TAE: discrete mode in the gap};
+  \node[font=\footnotesize, text=caqua!70!black, anchor=west] at (0.6,0.95) {torus: a gap opens};
+  \draw[ink2, dotted] (0.5,0) -- (0.5,0.34) node[pos=0, below, font=\footnotesize]{$q=(m{+}\frac12)/n$};
+\end{tikzpicture}
+\caption{Shear Alfv\'en continuum for one $n$ and two neighbouring $m$ (here $q=1+2r^2$, $n=1$,
+$m=1,2$). Dashed: cylindrical continua. Solid: toroidal coupling splits them. A mode in the gap
+does not touch the continuum, so it escapes continuum damping and can be destabilised by fast ions.}
+\label{fig:continuum}
+\end{figure}
+
+\textbf{Damping} of a gap mode (the $\gd$ of BB) comes from what remains: continuum damping where the
+mode tail touches the continuum edges, radiative damping (coupling to kinetic Alfv\'en waves), ion
+and electron Landau damping, and collisional damping. It is a few percent of $\omega$ or less, and
+depends on profiles (pressure, $q$, temperature). That is why heating can change it.
+
+\section{Wave--particle resonance and the drive}
+\label{sec:resonance}
+
+A fast ion sees the mode at the Doppler-shifted frequency. It exchanges energy secularly with
+the mode when the \textbf{resonance condition} holds:
+\begin{equation}
+  \Omega \equiv \omega - n\,\omega_\varphi - p\,\omega_\theta = 0, \qquad p\in\mathbb Z .
+\end{equation}
+For passing ions this is roughly $v_\parallel = v_A$ or $v_A/3$. Near resonance the ion sees an
+almost static potential and is either accelerated or decelerated, depending on its phase.
+
+\textbf{The key conservation law.} A single mode $\propto e^{i(n\varphi-\omega t)}$ breaks the
+symmetries in $t$ and $\varphi$, but not the combination: $E - (\omega/n)\Pphi$ is conserved. So
+\begin{equation}
+  \boxed{\;\Delta \Pphi = \frac{n}{\omega}\,\Delta E\;}
+  \label{eq:dP}
+\end{equation}
+For a low-frequency mode ($\omega/n$ small compared with the energy cost of a radial step), a
+small energy exchange is a \emph{large radial step}. \textbf{The mode grows by taking energy from
+ions, and those ions move outward.} Drive and radial transport are the same process.
+
+\textbf{Drive.} Resonant ions with more particles on one side of the resonance give net energy to
+the wave; this is inverse Landau damping. In a tokamak the free energy is mainly the \emph{radial
+gradient} $\partial F/\partial\Pphi$ of the fast-ion distribution: the beam deposits ions centrally,
+so there are more inside than outside. Roughly, $\gL\propto$ fast-ion pressure gradient at the mode
+location, minus a stabilising term from the energy derivative. The \textbf{net linear growth rate} is
+$\gL-\gd$; with $\gL/\omega\approx1$--5\,\% in DIII-D, $\gL\approx10^{4}\,\text{s}^{-1}$ and
+$1/\gL\approx100\,\mu$s.
+
+\begin{intuition}
+Picture a ball rolling on a moving washboard. Balls slightly faster than the washboard push it and
+slow down; slightly slower ones are pushed and speed up. If there are more fast balls than slow ones
+(positive slope), the washboard gains energy: the wave grows. In a tokamak, ``faster'' means ``further
+in'' via Eq.~\eqref{eq:dP}, and the balls that push the wave are pushed out of the plasma.
+\end{intuition}
+
+\section{From the torus to one dimension: the Berk--Breizman model}
+\label{sec:bb}
+
+Near one isolated resonance, the 6D orbit problem reduces to 1D. Use action--angle variables of the
+unperturbed orbits. Let $\xi$ be the \emph{wave phase seen by the particle} (the angle conjugate to
+$\Pphi$ in the frame of the wave), and $u$ the \emph{distance from resonance}, which at fixed $\mu$
+and $E-(\omega/n)\Pphi$ is proportional to $\Pphi-\Pphi^{\text{res}}$. The result is the 1D
+bump-on-tail problem with sources and sinks solved by the explorer (normalised so that $\gL=1$):
+\begin{align}
+  &\partial_t f + u\,\partial_\xi f + \mathrm{Re}\!\left(A e^{i\xi}\right)\partial_u f
+  = -\nu_a (f-F_0) + \nu_f^2\,\partial_u (f-F_0) + \nu_d^3\,\partial_u^2 (f-F_0), \label{eq:bbf}\\
+  &\frac{dA}{dt} = -\frac{2}{\pi}\left\langle (f-F_0)\,e^{-i\xi}\right\rangle_{\xi,u} - \gd A,
+  \qquad F_0 = u, \qquad \omega_b^2 = |A|. \label{eq:bbA}
+\end{align}
+
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{0.12\linewidth} >{\raggedright\arraybackslash}p{0.27\linewidth} >{\raggedright\arraybackslash}X}
+\toprule
+Symbol & In the model & In the tokamak \\
+\midrule
+$A(t)$ & complex amplitude of the one wave & TAE amplitude and phase: what the coils see \\
+$\omega_b$ & bounce frequency of trapped particles, $\omega_b^2=|A|$ & nonlinear time scale of
+  the resonance; island width in $\Pphi$ $\propto\omega_b$ \\
+$u$ & velocity offset from resonance & $\Omega$, i.e.\ $\Pphi$ offset: \emph{radius} \\
+$F_0'=1$ & bump-on-tail slope & $\partial F/\partial\Pphi$ from NBI or $\alpha$s: the drive \\
+$\gd$ & linear damping & continuum, radiative and Landau damping \\
+$\nu_a$ & Krook relaxation & beam source and losses, orbit decorrelation \\
+$\nu_f$ & dynamical friction & electron drag ($\propto 1/\tau_s\propto n_e/T_e^{3/2}$) \\
+$\nu_d$ & velocity diffusion & pitch-angle scattering, microturbulence \\
+$\delta\omega$ & frequency shift from $\omega_0$ & chirping seen in the spectrogram \\
+\bottomrule
+\end{tabularx}
+
+The collision operators act on $f-F_0$: they restore the unperturbed slope, i.e.\ they
+\emph{re-supply the free energy} that the wave removes by flattening the distribution.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=0.95cm, y=0.95cm]
+  \draw[->] (-3.4,0) -- (3.6,0) node[right, font=\small]{$\xi$};
+  \draw[->] (-3.3,-2.3) -- (-3.3,2.5) node[above, font=\small]{$u\ \ (\propto \Pphi - \Pphi^{\rm res})$};
+  \fill[cblue!10, domain=-3.1416:3.1416, samples=60, smooth]
+     plot (\x,{2*cos(\x r/2)}) -- plot[domain=3.1416:-3.1416] (\x,{-2*cos(\x r/2)}) -- cycle;
+  \draw[cblue, thick, domain=-3.1416:3.1416, samples=60, smooth] plot (\x,{2*cos(\x r/2)});
+  \draw[cblue, thick, domain=-3.1416:3.1416, samples=60, smooth] plot (\x,{-2*cos(\x r/2)});
+  % pendulum H = u^2/2 + 1 - cos(xi); trapped h<2, separatrix h=2, passing h>2
+  \foreach \h/\xm in {0.5/1.0472,1.0/1.5708,1.5/2.0944}{
+    \draw[cblue!70, domain=-\xm:\xm, samples=60, smooth] plot (\x,{sqrt(max(0,2*(\h-1+cos(\x r))))});
+    \draw[cblue!70, domain=-\xm:\xm, samples=60, smooth] plot (\x,{-sqrt(max(0,2*(\h-1+cos(\x r))))});
+  }
+  \foreach \s in {1,-1}{
+    \draw[ink2!70, domain=-3.1416:3.1416, samples=60, smooth] plot (\x,{\s*sqrt(2*(2.4+cos(\x r)))});
+  }
+  \node[font=\footnotesize, text=cblue, fill=cblue!10, inner sep=1pt] at (0,0.0) {trapped};
+  \node[font=\footnotesize, text=ink2, anchor=south] at (0,2.65) {passing};
+  \draw[<->, corange, thick] (3.35,-2) -- (3.35,2) node[midway, right, font=\footnotesize, align=left]{width\\$\propto\omega_b$};
+\end{tikzpicture}
+\caption{Phase space near the resonance: a pendulum. Particles inside the separatrix (shaded) are
+trapped by the wave and oscillate at $\omega_b$; they flatten $f$ across the island, which removes
+the drive locally. Since $u$ is a radial coordinate, the island is a radial transport channel of width
+$\propto\omega_b\propto|A|^{1/2}$.}
+\label{fig:island}
+\end{figure}
+
+\section{What the model does: the nonlinear regimes}
+\label{sec:regimes}
+
+\textbf{Linear phase.} $|A|$ grows like $e^{(\gL-\gd)t}$; a straight line on the explorer's
+log-amplitude panel.
+
+\textbf{Saturation by trapping.} When $\omega_b\sim\gL$, trapped particles complete a bounce before
+the wave changes much and flatten $f$ in the island. Without relaxation the drive disappears. In
+the collisionless, undamped case the wave saturates at $\omega_b\approx3.2\,\gL$. With damping and no
+relaxation the mode then decays: the drive is gone and $\gd$ remains.
+
+\textbf{The role of relaxation.} Collisions and sources ($\nu_a,\nu_f,\nu_d$) restore the gradient
+inside the island and compete with flattening. Their strength relative to $\gL$ and $\gd$ sets
+the regime (Berk \& Breizman; the explorer's regime map):
+\begin{center}
+\begin{tabularx}{0.95\linewidth}{>{\raggedright\arraybackslash}p{0.2\linewidth} >{\raggedright\arraybackslash}X}
+\toprule
+Regime & Behaviour and when \\
+\midrule
+\textbf{steady} & constant amplitude, fixed frequency. Strong relaxation: $\nu_{\text{eff}}$ large
+  compared with $\gL-\gd$. Saturated $\omega_b$ of order $\nu_{\text{eff}}$. Relatively benign. \\
+\textbf{periodic} & limit cycle of amplitude pulsations. Intermediate relaxation. \\
+\textbf{chaotic} & irregular bursts. Weaker relaxation. \\
+\textbf{chirping} & hole--clump pairs form and drift apart in $u$; the frequency splits up and down
+  ($\delta\omega\propto\sqrt t$ early on). Weak relaxation, $\gd$ comparable to $\gL$. Seen on MAST and
+  NSTX; transports particles across the resonance. \\
+\textbf{explosive} & near marginal stability, nonlinear growth beyond the linear rate; described by the
+  BB cubic equation; with drag, structures can grow even when $\gL<\gd$ (subcritical). \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\begin{intuition}[Intuition: holes and clumps]
+When $\gd$ is comparable to $\gL$, the wave cannot keep its energy unless it moves to where there is
+fresh free energy. A depleted region (\emph{hole}) and an over-dense region (\emph{clump}) of trapped
+particles detach and drift apart in $u$, each carrying its own small wave whose frequency follows
+its position: $\delta\omega\approx u$ in BB units. \textbf{So a spectrogram line is the trajectory
+of a phase-space structure.} Moving in $u$ means moving in radius: chirping is convective
+radial transport of fast ions.
+\end{intuition}
+
+\textbf{Drag versus diffusion} matters beyond $\nu_{\text{eff}}$. Drag breaks the symmetry between holes
+and clumps and favours chirping; diffusion smooths structures and favours steady saturation. The
+ratio of drag to scattering near the resonance predicts whether a DIII-D or NSTX discharge shows
+fixed-frequency or chirping modes (Duarte et al.). This is the physical lever behind ECH: it changes
+$T_e$, hence drag, hence the regime.
+
+\textbf{What it means for the code.} The plant is Eqs.~\eqref{eq:bbf}--\eqref{eq:bbA}, ported to JAX
+from the explorer. The control objective is about \emph{which regime} the plant is in, not about
+cancelling each oscillation.
+
+% =============================================================================
+\part{The machine: diagnostics, actuators, time scales}
+\label{part:machine}
+% =============================================================================
+
+\section{Measuring the mode: Mirnov coils}
+\label{sec:mirnov}
+
+A \textbf{Mirnov coil} is a small pickup coil (turns $N$, area $A_c$) on the vessel wall. By
+Faraday's law its voltage is
+\begin{equation}
+  V(t) = -N A_c\,\frac{d \tilde B}{dt},
+\end{equation}
+so it measures the \emph{time derivative} of the local field perturbation $\tilde B$. For a mode
+\[
+  \tilde B\propto\mathrm{Re}\big[A(t)\,e^{i(m\theta-n\varphi)-i\omega t}\big],
+\]
+a coil at $(\theta_j,\varphi_j)$ records a sinusoid at $\sim\omega$ whose amplitude and phase encode $|A|$ and $\arg A$ shifted by
+the coil's angular position.
+
+\begin{itemize}
+  \item \textbf{Mode numbers.} The phase difference between coils at different $\varphi_j$ is
+        $n\Delta\varphi$. A least-squares fit over a toroidal array gives $n$; irregular spacing avoids
+        aliasing. Poloidal arrays give $m$ (harder, because toroidal geometry distorts the phase).
+  \item \textbf{Spectrogram.} A short-time Fourier transform of one coil gives frequency against time:
+        the standard picture of AE activity (the explorer's middle panel).
+  \item \textbf{Sensitivity.} The signal decays with distance from the mode and is strongest on the
+        outboard side, where the TAE balloons. Core-localised modes (RSAEs) are weak at the wall.
+  \item \textbf{What it cannot see}: $f$ itself. Coils see only $A(t)$, the first $\xi$-harmonic moment
+        of $\delta f$ integrated over $u$ (Eq.~\eqref{eq:bbA}).
+\end{itemize}
+
+\textbf{Other fast-ion and mode diagnostics} (useful context, possibly later sensors):\par\smallskip
+\noindent\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{0.22\linewidth} >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}p{0.12\linewidth}}
+\toprule
+Diagnostic & Measures & Real-time? \\
+\midrule
+ECE (electron cyclotron emission) & local $\delta T_e$ in the core: sees core modes that Mirnov
+  coils miss. Used by the DIII-D AE controller. & yes \\
+CO$_2$/interferometry, BES & line-integrated or local density fluctuations of the mode & partly \\
+Neutron rate & fusion of beam ions: global fast-ion content; a ``deficit'' against
+  classical prediction measures AE-induced loss & yes \\
+FIDA & fast-ion density profile from charge-exchange light & no (slow) \\
+FILD (scintillator) & \emph{lost} ions hitting a probe, resolved in energy and pitch; shows
+  losses coherent with the mode & partly \\
+IR cameras & wall heat load from lost ions & frame rate \\
+\bottomrule
+\end{tabularx}
+
+\section{From coil voltages to a control signal}
+\label{sec:realtime}
+
+A plasma control system (PCS) turns raw coil voltages into a few numbers per control cycle:
+\begin{enumerate}
+  \item \textbf{Digitise} at MHz rates (well above the $\sim$100--250\,kHz mode).
+  \item \textbf{Demodulate} at the expected mode frequency: multiply by $e^{i\hat\omega t}$ and
+        low-pass. This gives a complex envelope per coil. The frequency estimate $\hat\omega$ must
+        track chirps, e.g.\ with the peak of a short FFT or a phase-locked loop.
+  \item \textbf{Fit the mode structure} across coils (known $n$ and $\theta$-dependence) by least
+        squares: one complex amplitude $\hat A$, rejecting other modes and uncorrelated noise.
+  \item \textbf{Filter and decimate} to the controller rate, and estimate $\delta\hat\omega$ from the
+        phase derivative.
+  \item \textbf{Deliver with latency}: filtering and computation add a dead time of order
+        0.1--1\,ms, comparable to the growth time.
+\end{enumerate}
+The controller receives $z_k = (\mathrm{Re}\,\hat A,\ \mathrm{Im}\,\hat A,\ \delta\hat\omega)$ with
+noise, finite bandwidth and delay. Since the plant has one mode, simulating at complex baseband
+(skipping the carrier) is exact up to the phase rotation and much cheaper; a raw-signal mode is kept
+to validate the demodulator.
+
+\section{Acting on the mode: actuators}
+\label{sec:actuators}
+
+No actuator in a tokamak pushes directly on the mode at reactor scale. Every practical actuator
+changes the \emph{conditions}: the drive, the damping or the effective collisions. That is why BB
+is the right model: its knobs ($\gL$, $\gd$, $\nu_a$, $\nu_f$, $\nu_d$) are exactly what actuators
+move.
+
+\textbf{Neutral beam injection (NBI).} DIII-D has eight 80\,keV beam sources on four beamlines,
+$\approx$20\,MW in total; some beamlines can be tilted for off-axis injection. Each source can be
+switched or modulated in milliseconds. Less beam power means a smaller fast-ion gradient, so less
+drive ($\gL$ down) and a weaker source ($\nu_a$ changes). But the distribution responds only on
+the slowing-down time ($\sim$50--100\,ms), and less power means less heating, which is the
+trade-off. \emph{It is the proven AE actuator}: the first real-time AE controller in DIII-D varied
+beam power on a real-time AE amplitude (Hu et al., 2018), and later work added machine-learning
+detection and per-beam control (Rothstein et al., 2024).
+
+\textbf{Electron cyclotron heating and current drive (ECH/ECCD).} Gyrotrons (110\,GHz,
+$\approx$1\,MW each, several units in DIII-D) launch microwaves absorbed where the electron
+cyclotron frequency matches, so deposition is \emph{localised} and steerable with mirrors.
+Power can be switched in well under a millisecond, but the local $T_e$ responds on the local
+energy confinement time ($\sim$10\,ms). Effects on AEs:
+\begin{itemize}
+  \item higher $T_e$ means longer $\tau_s$, so less drag ($\nu_f$ down), shifting the regime;
+  \item local pressure and its gradient change the continuum and the mode itself, so $\gd$ and
+        whether the mode exists at all change;
+  \item ECCD changes the current profile, hence $q$, which moves gaps and $q_{\min}$.
+\end{itemize}
+In DIII-D, ECH near $q_{\min}$ suppressed RSAEs and improved fast-ion confinement, but later
+experiments found cases where it \emph{enhanced} them; the effect depends on how it changes $T_e$
+and its gradient (Van Zeeland et al., 2009, 2016). \textbf{The sign of the ECH effect is uncertain}:
+a controller must handle that, which favours a planner that reasons over model uncertainty.
+
+\textbf{Active MHD antennas.} JET (and earlier MAST and Alcator C-Mod) have in-vessel antennas
+that drive Alfv\'en waves at kW power to excite \emph{stable} modes and measure their damping
+rate $\gd$ (Fasoli et al., 1995). This is the only actuator that enters Eq.~\eqref{eq:bbA} directly,
+as $dA/dt \mathrel{+}= u_{\text{ant}}$, and it acts within microseconds. It is far too weak to
+suppress a reactor-scale unstable mode; we use it only as an \textbf{upper bound}: what an ideal
+fast actuator could do.
+
+\textbf{Others}, not used here: ICRH (modifies fast-ion distributions), gas puffing (density changes
+$v_A$ and drag), 3D magnetic perturbations (affect fast-ion confinement), $q$-profile shaping
+over the discharge.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{0.16\linewidth} >{\raggedright\arraybackslash}p{0.2\linewidth} >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}p{0.17\linewidth}}
+\toprule
+Actuator & BB knob & Response & Role here \\
+\midrule
+NBI power & drive slope ($\gL$), source $\nu_a$ & ms switching, then lag $\sim\tau_s$ & main, phase 2 \\
+ECH, deposition near $q_{\min}$ & $\gd$, $\nu_f$ (sign uncertain) & sub-ms switching, lag $\sim$10\,ms & main, phase 2 \\
+ECH, near axis & $\nu_f$, $\gd$ (opposite tendency) & same & main, phase 2 \\
+AE antenna & direct term in $dA/dt$ & $\mu$s & upper bound only \\
+\bottomrule
+\end{tabularx}
+\caption{Actuators and what they move in the model. Each is modelled as command
+$\to$ dead time $\to$ first-order lag $\to$ rate limit and bounds $\to$ coefficient.}
+\label{tab:actuators}
+\end{table}
+
+\section{Time scales: the heart of the engineering problem}
+\label{sec:timescales}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=2.1cm, y=0.58cm]
+  % log10 time in seconds from -7 to 0
+  \draw[->] (-7,0) -- (0.3,0) node[right, font=\small]{time};
+  \foreach \e/\lab in {-7/{0.1\,\textmu s},-6/{1\,\textmu s},-5/{10\,\textmu s},-4/{100\,\textmu s},-3/{1\,ms},-2/{10\,ms},-1/{100\,ms},0/{1\,s}}{
+    \draw (\e,0.12) -- (\e,-0.12) node[below, font=\scriptsize]{\lab};
+  }
+  \node[font=\scriptsize, text=ink2] at (-4,-1.3) {$1/\gL$};
+  \draw[ink2, dotted] (-4,0) -- (-4,9.4);
+  \newcommand{\tbar}[5]{\fill[#4] (#1,#3) rectangle (#2,#3+0.62); \node[font=\footnotesize, anchor=west] at (#2+0.04,#3+0.31) {#5};}
+  \tbar{-5.6}{-5.0}{8.6}{cviolet!60}{mode period ($f\approx100$\,kHz)}
+  \tbar{-6.3}{-5.8}{7.6}{cviolet!35}{Mirnov sampling}
+  \tbar{-4.3}{-3.0}{6.6}{cblue!60}{linear growth, chirp bursts}
+  \tbar{-4.0}{-3.0}{5.6}{cviolet!35}{real-time processing latency}
+  \tbar{-5.5}{-4.5}{4.6}{corange!35}{AE antenna response}
+  \tbar{-3.7}{-3.2}{3.6}{corange!60}{ECH switching}
+  \tbar{-2.3}{-1.6}{2.6}{corange!80}{local $T_e$ response to ECH}
+  \tbar{-1.4}{-0.9}{1.6}{corange}{NBI effect ($\tau_s$)}
+  \tbar{-1.0}{0.0}{0.6}{ink2!40}{}
+  \node[font=\footnotesize, anchor=east] at (-1.05,0.91) {profile evolution, discharge};
+\end{tikzpicture}
+\caption{Time scales ($\approx$, DIII-D, log axis). The mode grows in $\sim$0.1--1\,ms; the
+actuators that matter respond in 10--100\,ms. Purple: sensing; blue: the instability; orange:
+actuation.}
+\label{fig:timescales}
+\end{figure}
+
+\begin{intuition}[Consequence]
+With actuator lags of 100--1000 growth times, no controller can stop an individual burst. Control acts
+on the \emph{regime}: keep the plasma in conditions where saturation is steady and losses are low,
+and anticipate drifts towards chirping or explosive behaviour. This is predictive control in the
+literal sense, and it favours a planner with a long horizon (several actuator lags) and a model that
+knows the lags. In code we start with \textbf{compressed lags} ($\approx$20--50$/\gL$) to develop the
+pipeline cheaply, then move to \textbf{realistic lags} (100--1000$/\gL$); the ratio is one
+configuration parameter.
+\end{intuition}
+
+\section{What real machines already do}
+\label{sec:realcontrol}
+
+\begin{itemize}
+  \item \textbf{DIII-D, real-time AE control} (Hu et al., Nucl.\ Fusion 2018): feedback on NBI power
+        using AE amplitude from real-time ECE; open-loop tests with ECH, whose response was
+        complicated enough that the authors called for a dynamical ECH model. The ratio of predicted
+        to measured neutron rate tracked AE amplitude, a second sensor.
+  \item \textbf{DIII-D, machine-learning detection and control} (Rothstein et al., Nucl.\ Fusion 2024):
+        neural networks identify five AE types in real time; a proportional controller adjusts beam
+        power. Later work controls individual beams and predicts the neutron rate.
+  \item \textbf{ECH effects on AEs} (Van Zeeland et al., 2008--2016): suppression or enhancement of RSAEs
+        depending on deposition and its effect on local $T_e$.
+  \item \textbf{Antenna damping measurements} (JET, Fasoli et al., 1995 onward): stable-mode damping
+        rates, the empirical basis for priors on $\gd$.
+  \item \textbf{Loss measurements} (ASDEX Upgrade, Garc\'ia-Mu\~noz et al., 2010--2011): isolated AEs
+        eject resonant ions \emph{convectively}, with losses $\propto\delta B$; overlapping modes cause
+        \emph{diffusive} losses $\propto\delta B^2$.
+\end{itemize}
+These controllers are proportional or rule-based, on one measured amplitude. None of them plans
+over a model, handles hidden phase-space structure, or optimises a loss-versus-heating trade-off.
+That is the gap this project addresses.
+
+% =============================================================================
+\part{Control: observers, MPPI with a belief, the objective}
+\label{part:control}
+% =============================================================================
+
+\section{The control problem}
+\label{sec:problem}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=7mm and 8mm]
+  \node[plant, minimum width=40mm] (plant) {\textbf{plant}: true BB state\\$(f, A)$ + actuator states};
+  \node[sens, right=12mm of plant] (coils) {Mirnov array\\$\partial_t\tilde B$ at coils};
+  \node[sens, below=of coils] (demod) {demodulator\\$z_k=(\hat A,\delta\hat\omega)$, delay};
+  \node[plan, below=of demod] (enkf) {observer (EnKF)\\belief: $E$ BB states\\+ uncertain parameters};
+  \node[plan, left=12mm of enkf, minimum width=40mm] (mppi) {\textbf{MPPI}\\planner ensemble = belief\\cost averaged over members};
+  \node[act, above=of mppi] (act) {actuators\\NBI, ECH (antenna)\\lag, rate limits};
+  \draw[flow] (plant) -- (coils);
+  \draw[flow] (coils) -- (demod);
+  \draw[flow] (demod) -- (enkf);
+  \draw[flow] (enkf) -- node[above, note]{members} (mppi);
+  \draw[flow] (mppi) -- node[left, note]{commands} (act);
+  \draw[flow] (act) -- (plant);
+  \draw[flow, dashed] (mppi.south) -- ++(0,-0.5) -| node[pos=0.25, below, note]{applied commands (known)} (enkf.south);
+  \node[note, above=2mm of plant] {never observed: $f$ (holes, clumps)};
+  \node[box, dashed, draw=ink2!60, right=12mm of plant, yshift=14mm, font=\footnotesize] (loss) {wall loss power\\(evaluation only)};
+  \draw[->, ink2!60, dashed] (plant.north east) -- (loss.west);
+\end{tikzpicture}
+\caption{The closed loop. Solid: what the controller has in real time. The plant's $f$ and its true
+loss power are used only to score the result.}
+\label{fig:loop}
+\end{figure}
+
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{0.17\linewidth} >{\raggedright\arraybackslash}X}
+\toprule
+Element & Here \\
+\midrule
+State & $f(\xi,u)$ on a grid ($\sim$10$^4$ values), $A$, actuator internal states, and parameters that
+  drift or are uncertain ($\gd$, $\nu$'s, the ECH gain). \\
+Output & $z_k$: complex amplitude and frequency shift, noisy and delayed. \\
+Input & commanded NBI power and two ECH powers (plus antenna current for the upper bound). \\
+Objective & keep fast ions confined and the wall safe while delivering heating
+  (Section~\ref{sec:objective}). \\
+\bottomrule
+\end{tabularx}
+
+This is a \textbf{partially observed} problem: the measurement is two or three numbers per cycle,
+while the future depends on the whole $f$. Formally it is a POMDP; the optimal controller acts on the
+\emph{belief}, the conditional distribution of the state given all past measurements and inputs.
+We approximate the belief by an ensemble and let MPPI plan against it.
+
+\section{Observers: turning measurements into a state}
+\label{sec:observers}
+
+An \textbf{observer} (state estimator) maintains an estimate of the hidden state by alternating:
+\begin{enumerate}
+  \item \textbf{forecast}: propagate the estimate with the model and the known applied inputs;
+  \item \textbf{analysis}: correct it towards the new measurement, by an amount that weighs model
+        uncertainty against measurement noise.
+\end{enumerate}
+
+\textbf{Kalman filter} (linear, Gaussian): exact, with gain $K=PH^\top(HPH^\top+R)^{-1}$ from the
+state covariance $P$, observation matrix $H$ and noise covariance $R$. \textbf{Extended KF}:
+linearise; this needs Jacobians of a $10^4$-dimensional chaotic map and covariances of that size,
+so it is impractical here.
+
+\textbf{Ensemble Kalman filter (EnKF)}. Represent the belief by $E$ members $x^{(e)}$ (full BB states).
+The ensemble spread \emph{is} the covariance, so nothing $10^4\times10^4$ is ever formed:
+\begin{align}
+  &\text{forecast:}\quad x^{(e)} \leftarrow \text{model}(x^{(e)}, u_k), \qquad y^{(e)} = h(x^{(e)}),\\
+  &\text{analysis:}\quad x^{(e)} \leftarrow x^{(e)} + C_{xy}\,(C_{yy}+R)^{-1}\big(z_k + \epsilon^{(e)} - y^{(e)}\big),
+\end{align}
+where $C_{xy}, C_{yy}$ are sample covariances of the ensemble's states and predicted measurements,
+and $\epsilon^{(e)}\sim\mathcal N(0,R)$ are perturbed observations. Two standard additions:
+\emph{inflation} (scale the spread up slightly each cycle, which counters the tendency of small ensembles to
+become over-confident) and \emph{parameter augmentation} (append $\gd$, the $\nu$'s and the ECH gain to
+the state, so the filter learns them from how the mode responds to the actuators).
+
+\textbf{A symmetry for free.} BB is invariant under a phase rotation: if $(f(\xi,u), A)$ is a solution,
+so is $(f(\xi-\alpha,u), A e^{-i\alpha})$. The absolute phase of the mode carries no
+information about the future. Before each analysis we rotate every member onto the measured phase
+of $\hat A$; the filter then only has to correct amplitude and structure, which keeps it close to
+the regime where linear updates work.
+
+\textbf{Why not a particle filter?} A particle filter (weights, resampling) is exact in the limit of
+many particles but degenerates in high dimension: almost all weight lands on one member. It is
+useful for a handful of parameters, not for $f$.
+
+\textbf{What can be observed at all?} $A$ is one moment of $f$, but its \emph{history} carries more:
+the growth rate reveals $\gL-\gd$, the saturation level the relaxation rate, and the spectrogram the
+positions of holes and clumps ($\delta\omega\approx u$). A good observer uses that history, which is
+what the forecast step does implicitly. Structures that have never influenced $A$ remain unknown;
+the ensemble spread represents that honestly, and the planner then averages over it.
+
+\textbf{Alternative: a reduced model.} Near marginal stability the BB cubic equation predicts $A(t)$
+from its own past (a delay-integral equation), needing no $f$. It fails in the chirping and explosive
+regimes we want to control, so we keep it as an ablation, not the main observer.
+
+\section{MPPI with a belief}
+\label{sec:mppibelief}
+
+MPPI (guide, Part II) samples $N$ perturbed plans, rolls each out through a model, weights them by
+cost and averages. Two changes make it work on this problem, neither of which touches the algorithm:
+
+\begin{enumerate}
+  \item \textbf{The planner ensemble is the belief.} In the PIC work, MPPI averaged each candidate's
+        cost over four particle subsets (independent noise realisations), which stopped it from
+        overfitting one realisation. Here the ensemble members are \emph{posterior samples} from the
+        EnKF, so the averaged cost is the \textbf{expected cost under the belief}. A plan that works
+        only if $\gd$ is high, or only if ECH helps, scores poorly when the belief is uncertain about
+        it. This is how the uncertain ECH sign is handled without special logic. A risk-averse
+        variant replaces the mean by the mean of the worst members (CVaR).
+  \item \textbf{Feedback uses measurements, not the state.} A feedback controller applied to the plant
+        reads the \emph{measured} $z_k$ stored in the closed-loop state, never $f$. In planner
+        rollouts it reads the measurement that the member's own sensor model predicts.
+\end{enumerate}
+
+\textbf{Parameterisations.} As in the PIC study, two are compared:
+\begin{itemize}
+  \item \textbf{open-loop actuator trajectories}, piecewise constant per control interval
+        ($\sim$1\,ms), with noise coloured in time and replanning every interval. With slow
+        actuators and regime-level goals, this is more promising than it was for two-stream.
+  \item \textbf{amplitude feedback}: NBI and ECH power as PI laws on $|\hat A|$ (and
+        $\delta\hat\omega$) about a target, with MPPI choosing constant gains and the target: the DIII-D
+        controller, with gains optimised over a model instead of tuned by hand.
+\end{itemize}
+The \textbf{horizon} must exceed the actuator lag plus the time for its effect to show in the losses:
+the PIC lesson (the horizon must exceed the payoff time) applies with larger numbers.
+
+\section{The objective: power to the wall and confined heating}
+\label{sec:objective}
+
+\textbf{Fast-ion loss power from the model.} Since $u$ is a radial coordinate (Section~\ref{sec:bb}),
+the wave-driven flux of $f$ in $u$ is radial fast-ion transport:
+\begin{equation}
+  \Gamma(u,t) = \big\langle \mathrm{Re}(A e^{i\xi})\, f \big\rangle_\xi ,
+  \qquad \Gamma_{\text{res}} = \text{mean of }\Gamma\text{ over the resonant layer}.
+\end{equation}
+By Eq.~\eqref{eq:dP} this flux equals $(n/\omega)$ times the power that fast ions give to the mode,
+which in a statistically steady state equals the power the mode dissipates, $2\gd W$ with $W\propto|A|^2$.
+A fraction of the transported ions reaches the wall. Following the measured scalings we use two channels:
+\begin{equation}
+  P_{\text{wall}} = E_f\left[\chi_c\,|A| + \chi_d\,\Gamma_{\text{res}}\right],
+\end{equation}
+convective (prompt) losses $\propto\delta B$ and transport-driven losses. The fractions $\chi$
+describe geometry (which orbits cross the loss boundary); in a real machine they come from
+orbit-following codes. Here they are configuration parameters calibrated to give plausible loss
+fractions.
+
+\textbf{Why this is observable.} FILD and IR cameras measure wall losses directly. The power transferred
+to the mode, $dW/dt+2\gd W$, can be estimated from Mirnov data alone given $\gd$ (which the antenna
+or the EnKF supplies). We log the true $P_{\text{wall}}$ from the plant, the planner's predicted value,
+and the Mirnov-only estimate.
+
+\textbf{Running cost.}
+\begin{equation}
+  \ell = \underbrace{\frac{P_{\text{wall}} - P_{\text{NBI}}}{P_{\text{ref}}}}_{-\text{confined heating}}
+       + c_E\,\frac{P_{\text{ECH}}}{P_{\text{ECH,max}}}
+       + c_{pk}\,\mathrm{softplus}\!\Big(\frac{P_{\text{wall}}-P_{\text{lim}}}{w}\Big)^{2}.
+\end{equation}
+\begin{itemize}
+  \item Minimising $P_{\text{wall}}-P_{\text{NBI}}$ maximises \emph{heating delivered}. With loss alone,
+        ``switch the beams off'' would win trivially.
+  \item The ECH term is the gyrotron power spent.
+  \item The last term is a soft first-wall limit. Damage depends on peak loads, not only the mean.
+\end{itemize}
+The terminal cost adds the predicted loss and the mode energy at the end of the horizon (penalising
+plans that end on a growing burst). Shifts and scales do not matter: MPPI's temperature is set by the
+ESS and is invariant to affine changes of the cost (guide, Section ``One MPPI iteration'').
+
+\section{Baselines and honest comparisons}
+
+All controllers start from the same plant state and noise (same seed) and report heating delivered and
+actuator use alongside losses.
+\begin{itemize}
+  \item \textbf{uncontrolled}: fixed NBI programme, no ECH;
+  \item \textbf{DIII-D-style PI}: NBI power on measured $|\hat A|$, hand-tuned;
+  \item \textbf{MPPI, oracle}: planner given the true state and parameters (an upper bound on what the
+        observer can achieve);
+  \item \textbf{MPPI, realistic}: Mirnov, demodulator, EnKF;
+  \item \textbf{antenna upper bound}: MPPI with the direct, fast actuator added.
+\end{itemize}
+
+\section{Choosing the starting regime (open)}
+\label{sec:regimechoice}
+
+The plant's uncontrolled regime defines the problem. A good scenario has three properties:
+\begin{enumerate}
+  \item \textbf{lossy when uncontrolled}: chirping or chaotic, with substantial $P_{\text{wall}}$;
+  \item \textbf{a benign regime within actuator reach}: the bounds on NBI and ECH can move the
+        effective $(\gL,\gd,\nu_f)$ into the steady region, at a heating cost;
+  \item \textbf{hidden state matters}: near-marginal and drag-dominated cases, where structures can
+        grow subcritically, punish controllers that look only at the linear margin.
+\end{enumerate}
+Recommendation: decide from a \textbf{regime scan in phase~1} (cheap once the solver is in JAX) and
+pick two scenarios:
+\begin{itemize}
+  \item \textbf{A, chirping and linearly unstable}: near the explorer's default ($\gd\approx0.5$,
+        $\nu_a\approx0$, $\nu_f=\nu_d=0.05$); the main benchmark.
+  \item \textbf{B, near-marginal with drag}: $\gd\gtrsim\gL$ with drag stronger than diffusion, where
+        a kick can trigger subcritical growth; the hard test for the observer.
+\end{itemize}
+
+\section{Glossary}
+
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{0.17\linewidth} >{\raggedright\arraybackslash}X}
+\toprule
+AE, TAE, RSAE & Alfv\'en eigenmode; toroidal (gap at $q=(m+\frac12)/n$); reversed-shear (near $q_{\min}$) \\
+$v_A$ & Alfv\'en speed $B/\sqrt{\mu_0\rho}$ \\
+continuum & local Alfv\'en frequencies $|k_\parallel|v_A$; touching it damps a mode \\
+$q$, $q_{\min}$ & safety factor; its minimum in reversed shear \\
+$\Pphi$ & toroidal canonical momentum; a radial coordinate for orbits \\
+$\gL$, $\gd$ & linear drive and damping rates \\
+$\omega_b$ & bounce frequency of trapped resonant particles, $\omega_b^2=|A|$ \\
+$\tau_s$ & fast-ion slowing-down time on electrons ($\propto T_e^{3/2}/n_e$) \\
+hole, clump & depleted / enhanced trapped regions that drift in $u$ and chirp \\
+NBI, ECH, ECCD & neutral beam injection; electron cyclotron heating / current drive \\
+ECE, FIDA, FILD & electron cyclotron emission; fast-ion D-alpha; fast-ion loss detector \\
+PCS & plasma control system (the real-time computer) \\
+EnKF & ensemble Kalman filter \\
+belief & conditional distribution of the hidden state given past data \\
+\bottomrule
+\end{tabularx}
+
+\section{Further reading}
+
+\begin{itemize}
+  \item W.\,W.\ Heidbrink, ``Basic physics of Alfv\'en instabilities driven by energetic particles in
+        toroidally confined plasmas,'' Phys.\ Plasmas 15, 055501 (2008). \emph{Start here.}
+  \item B.\,N.\ Breizman and S.\,E.\ Sharapov, ``Major minority: energetic particles in fusion plasmas,''
+        Plasma Phys.\ Control.\ Fusion 53, 054001 (2011).
+  \item H.\,L.\ Berk, B.\,N.\ Breizman and M.\ Pekker, ``Nonlinear dynamics of a driven mode near marginal
+        stability,'' Phys.\ Rev.\ Lett.\ 76, 1256 (1996).
+  \item H.\,L.\ Berk, B.\,N.\ Breizman, J.\ Candy, M.\ Pekker and N.\,V.\ Petviashvili, ``Spontaneous
+        hole--clump pair creation in weakly unstable plasmas,'' Phys.\ Plasmas 6, 3102 (1999).
+  \item M.\,K.\ Lilley, B.\,N.\ Breizman and S.\,E.\ Sharapov, ``Destabilizing effect of dynamical friction
+        on fast-particle-driven waves in a near-threshold nonlinear regime,'' Phys.\ Rev.\ Lett.\ 102,
+        195003 (2009).
+  \item V.\,N.\ Duarte et al., on predicting fixed-frequency versus chirping behaviour from drag and
+        scattering, Nucl.\ Fusion (2017).
+  \item W.\ Hu et al., ``Active real-time control of Alfv\'en eigenmodes by neutral beam and electron
+        cyclotron heating in the DIII-D tokamak,'' Nucl.\ Fusion (2018).
+  \item A.\ Rothstein et al., data-driven real-time detection and control of AEs in DIII-D, Nucl.\ Fusion (2024).
+  \item M.\,A.\ Van Zeeland et al., ``Electron cyclotron heating can drastically alter reversed shear
+        Alfv\'en eigenmode activity in DIII-D through finite pressure effects,'' Nucl.\ Fusion 56,
+        112007 (2016).
+  \item M.\ Garc\'ia-Mu\~noz et al., ``Convective and diffusive energetic particle losses induced by shear
+        Alfv\'en waves in the ASDEX Upgrade tokamak,'' Phys.\ Rev.\ Lett.\ 104, 185002 (2010).
+  \item A.\ Fasoli et al., ``Direct measurement of the damping of toroidicity-induced Alfv\'en
+        eigenmodes,'' Phys.\ Rev.\ Lett.\ 75, 645 (1995).
+  \item G.\ Evensen, \emph{Data Assimilation: The Ensemble Kalman Filter}, Springer (2009).
+  \item I.\,H.\ Hutchinson, \emph{Principles of Plasma Diagnostics}, Cambridge (2002): magnetic probes.
+\end{itemize}
+
+\end{document}

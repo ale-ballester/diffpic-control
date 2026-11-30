@@ -1,9 +1,9 @@
-# Build the code & algorithm guide:   make -C docs        (needs TeX Live)
+# Build the guide and the Berk–Breizman primer:   make -C docs   (needs TeX Live)
 # On Perlmutter, if `module load texlive` does not put pdflatex on PATH:
 #   export PATH=/global/common/software/nersc9/texlive/2024/bin/x86_64-linux:$PATH
-DOC = diffpic_control
+DOCS = diffpic_control berk_breizman_primer
 
-all: $(DOC).pdf
+all: $(addsuffix .pdf,$(DOCS))
 
 # Commit hash and build date shown on the title page.
 version.tex: FORCE
@@ -11,11 +11,11 @@ version.tex: FORCE
 	  "$$(git rev-parse --short HEAD 2>/dev/null || echo unknown)$$(git diff --quiet 2>/dev/null || echo +dirty)" \
 	  "$$(date +%Y-%m-%d)" > version.tex
 
-$(DOC).pdf: $(DOC).tex version.tex
-	latexmk -pdf -interaction=nonstopmode -halt-on-error $(DOC).tex
+%.pdf: %.tex version.tex
+	latexmk -pdf -interaction=nonstopmode -halt-on-error $<
 
 clean:
-	latexmk -C $(DOC).tex
+	latexmk -C $(addsuffix .tex,$(DOCS))
 	$(RM) version.tex
 
 FORCE:
