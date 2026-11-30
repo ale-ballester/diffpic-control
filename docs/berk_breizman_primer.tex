@@ -235,43 +235,221 @@ perturbation whose frequency matches $\omega_A$ somewhere is \emph{phase-mixed} 
 energy is absorbed locally. This is \textbf{continuum damping}. A global mode can only survive at a
 frequency that does not hit the continuum anywhere.
 
-\textbf{The toroidicity gap.} In a torus, harmonics $m$ and $m{+}1$ couple, because the field
-strength varies as $1/R$ poloidally. Where their continua would cross, at $q=(m+\tfrac12)/n$, the
-coupling opens a gap (Fig.~\ref{fig:continuum}). A discrete global mode lives inside it: the
-\textbf{toroidal Alfv\'en eigenmode} (TAE), at
-\begin{equation}
-  \omega_{\text{TAE}} \approx \frac{v_A}{2 q R_0},\qquad f_{\text{TAE}}\approx 50\text{--}250\,\text{kHz in DIII-D}.
-\end{equation}
-Its fixed frequency comes from the equilibrium, not from the fast ions; the fast ions only
-drive it. In reversed-shear plasmas a second family lives near $q_{\min}$: the \textbf{RSAE}
-(Alfv\'en cascade), whose frequency sweeps as $q_{\min}$ evolves.
+\textbf{The toroidicity gap.} The torus couples neighbouring harmonics $m$ and $m{+}1$. Where
+their continua would cross, this coupling opens a band of frequencies that no continuum reaches:
+the \emph{gap}. A global mode at a frequency inside the gap escapes continuum damping.
+Figure~\ref{fig:cyltorus} shows the geometric cause, Fig.~\ref{fig:continuum} the result. The
+argument has three steps.
 
 \begin{figure}[H]
 \centering
-\begin{tikzpicture}[x=9cm, y=4.2cm, declare function={
+\begin{tikzpicture}[x=1.05cm, y=1.05cm, declare function={
+    % torus: major radius 1.6, minor radius r; view from 35 deg above (sin 0.574, cos 0.819)
+    tx(\t,\p,\r) = (1.6+\r*cos(\t))*cos(\p);
+    ty(\t,\p,\r) = (1.6+\r*cos(\t))*sin(\p)*0.574 + \r*sin(\t)*0.819;
+    % cylinder: axis along x (length 5), radius r, turned 15 deg about the vertical
+    cx(\x,\a,\r) = \x*0.966 + \r*cos(\a)*0.259;
+    cy(\x,\a,\r) = (-0.259*\x + 0.966*\r*cos(\a))*0.574 + 0.819*\r*sin(\a);
+  }]
+  % ======================================================== (a) cylinder
+  \begin{scope}
+    % surface strips, facing the viewer only; uniform |B| -> one colour, shaded by a light
+    \foreach \a in {0,10,...,350}{
+      \pgfmathsetmacro\amid{\a+5}
+      \pgfmathsetmacro\vis{-cos(\amid)*0.791 + sin(\amid)*0.574}
+      \ifdim\vis pt>0pt
+        \pgfmathsetmacro\li{max(0,-0.622*cos(\amid)+0.76*sin(\amid))}
+        \pgfmathtruncatemacro\sh{62+38*\li}
+        \filldraw[fill={cblue!45!white!\sh!black}, draw={cblue!45!white!\sh!black}, line width=0.2pt]
+          ({cx(0,\a,0.62)},{cy(0,\a,0.62)}) -- ({cx(5,\a,0.62)},{cy(5,\a,0.62)})
+          -- ({cx(5,\a+10,0.62)},{cy(5,\a+10,0.62)}) -- ({cx(0,\a+10,0.62)},{cy(0,\a+10,0.62)}) -- cycle;
+      \fi
+    }
+    % end face with flux surfaces
+    \filldraw[fill=cblue!18!white, draw=ink2, line width=0.5pt] plot[domain=0:360, samples=49, smooth cycle]
+      ({cx(5,\x,0.62)},{cy(5,\x,0.62)});
+    \foreach \r in {0.21,0.42}{
+      \draw[ink2!50, line width=0.4pt] plot[domain=0:360, samples=37, smooth cycle] ({cx(5,\x,\r)},{cy(5,\x,\r)});
+    }
+    % field lines: helices, one poloidal turn per q = 1.5 lengths
+    \foreach \ao in {0,120,240}{
+      \foreach \x in {0,0.05,...,4.95}{
+        \pgfmathsetmacro\amid{\ao+240*(\x+0.025)/5}
+        \pgfmathsetmacro\vis{-cos(\amid)*0.791 + sin(\amid)*0.574}
+        \ifdim\vis pt>0.05pt
+          \draw[ink2!90!black, line width=0.9pt]
+            ({cx(\x,\ao+240*\x/5,0.63)},{cy(\x,\ao+240*\x/5,0.63)}) --
+            ({cx(\x+0.05,\ao+240*(\x+0.05)/5,0.63)},{cy(\x+0.05,\ao+240*(\x+0.05)/5,0.63)});
+        \fi
+      }
+    }
+    % annotations
+    \draw[decorate, decoration={brace, mirror, amplitude=4pt}, ink2]
+      ({cx(0,-90,0.62)-0.05},{cy(0,-90,0.62)-0.25}) -- ({cx(5,-90,0.62)+0.05},{cy(5,-90,0.62)-0.25})
+      node[midway, below=5pt, font=\footnotesize, text=ink2, sloped] {length $2\pi R_0$; the two ends are joined};
+    \node[font=\footnotesize, align=center, text=ink2] at (2.4,1.45) {$|B|$ the same at every $\theta$};
+    \node[font=\small\bfseries] at (-0.6,1.45) {(a)};
+    \node[font=\footnotesize, align=center] at (2.4,-2.55)
+      {cylinder: harmonics $m$ and $m{+}1$ are\\independent; their continua cross};
+  \end{scope}
+  % ======================================================== (b) torus
+  \begin{scope}[xshift=9.9cm, yshift=0.1cm]
+    % back half (far side) first, then the field line on it, then the front half: painter's order
+    \foreach \plo/\phiend/\sgn in {0/174/1, 180/354/-1}{
+      \foreach \p in {\plo,\the\numexpr\plo+6\relax,...,\phiend}{
+        \foreach \t in {0,10,...,350}{
+          \pgfmathsetmacro\tmid{\t+5}
+          \pgfmathsetmacro\pmid{\p+3}
+          \pgfmathsetmacro\vis{-cos(\tmid)*sin(\pmid)*0.819 + sin(\tmid)*0.574}
+          \ifdim\vis pt>0pt
+            % colour: |B| ~ 1/R, strong inboard (cos theta = -1); shading: a light from the upper left
+            \pgfmathtruncatemacro\pc{15+60*(1-cos(\tmid))/2}
+            \pgfmathsetmacro\li{max(0,-0.35*cos(\tmid)*cos(\pmid)-0.55*cos(\tmid)*sin(\pmid)+0.76*sin(\tmid))}
+            \pgfmathtruncatemacro\sh{62+38*\li}
+            \filldraw[fill={cblue!\pc!white!\sh!black}, draw={cblue!\pc!white!\sh!black}, line width=0.2pt]
+              ({tx(\t,\p,0.62)},{ty(\t,\p,0.62)}) -- ({tx(\t+10,\p,0.62)},{ty(\t+10,\p,0.62)})
+              -- ({tx(\t+10,\p+6,0.62)},{ty(\t+10,\p+6,0.62)}) -- ({tx(\t,\p+6,0.62)},{ty(\t,\p+6,0.62)}) -- cycle;
+          \fi
+        }
+      }
+      % field line theta = phi/q, q = 1.5: closes after three toroidal turns
+      \foreach \s in {0,4,...,1076}{
+        \pgfmathsetmacro\smid{\s+2}
+        \pgfmathsetmacro\tmid{\smid/1.5+200}
+        \pgfmathsetmacro\side{\sgn*sin(\smid)}
+        \pgfmathsetmacro\vis{-cos(\tmid)*sin(\smid)*0.819 + sin(\tmid)*0.574}
+        \ifdim\side pt>0pt \ifdim\vis pt>0.04pt
+          \draw[ink2!90!black, line width=0.9pt]
+            ({tx(\s/1.5+200,\s,0.63)},{ty(\s/1.5+200,\s,0.63)}) -- ({tx((\s+4)/1.5+200,\s+4,0.63)},{ty((\s+4)/1.5+200,\s+4,0.63)});
+        \fi\fi
+      }
+    }
+    % annotations
+    \coordinate (inpt) at ({tx(180,90,0.62)},{ty(180,90,0.62)});
+    \coordinate (outpt) at ({tx(0,280,0.62)},{ty(0,280,0.62)});
+    \node[font=\footnotesize, align=left, anchor=west] (in) at (1.05,2.05) {inboard (small $R$): strong $B$};
+    \draw[ink2, ->, shorten >=1pt] (in.west) to[out=180, in=60] (inpt);
+    \node[font=\footnotesize, align=left, anchor=west] (out) at (1.35,-1.75) {outboard (large $R$):\\weak $B$};
+    \draw[ink2, ->, shorten >=1pt] (out.west) to[out=180, in=-30] (outpt);
+    \shade[left color=cblue!15!white, right color=cblue!75!white, draw=ink2!60, line width=0.3pt]
+      (-2.3,-2.05) rectangle (-1.1,-1.9);
+    \node[font=\scriptsize, anchor=east] at (-2.3,-1.975) {weak};
+    \node[font=\scriptsize, anchor=west] at (-1.1,-1.975) {strong $|B|$};
+    \node[font=\small\bfseries] at (-2.9,1.35) {(b)};
+    \node[font=\footnotesize, align=center] at (0,-2.65)
+      {torus: $B\propto 1/R$ couples $m$ and $m{+}1$;\\a gap opens};
+  \end{scope}
+\end{tikzpicture}
+\caption{The torus differs from a cylinder by the variation of $|B|$ around each flux surface,
+and that variation is what opens the gap. (a) A periodic cylinder of length $2\pi R_0$: $|B|$ is
+the same everywhere on the surface, so a field line (dark helix, $q=1.5$) always sees the same
+field. (b) The torus: $|B|\propto 1/R$ is stronger on the inboard side (dark) than on the outboard
+side (light), so the same field line passes through strong and weak field once per poloidal
+turn. Colour shows $|B|$; the shading only gives the 3D impression.}
+\label{fig:cyltorus}
+\end{figure}
+
+\begin{enumerate}[leftmargin=*, label=\arabic*.]
+  \item \textbf{Cylinder: the continua cross.} Straighten the torus into a periodic cylinder of
+    length $2\pi R_0$ (Fig.~\ref{fig:cyltorus}a). $|B|$ does not depend on $\theta$, so each
+    harmonic $m$ is an independent wave with its own continuum curve. The curves of $m$ and $m{+}1$
+    cross where their $k_\parallel$ have equal size and opposite sign,
+    $n - m/q = -\bigl(n - (m{+}1)/q\bigr)$, that is at $q=(m+\tfrac12)/n$. There
+    $|k_\parallel| = 1/(2qR_0)$: two waves of the same frequency travel in opposite directions
+    along $\mathbf B$. In the cylinder they ignore each other (the dashed X in
+    Fig.~\ref{fig:continuum}), and every frequency near the crossing meets the continuum at some
+    radius.
+  \item \textbf{Torus: $B\propto1/R$ couples $m$ and $m{+}1$.} In the torus
+    $R = R_0 + r\cos\theta$, so $B \approx B_0(1-\epsilon\cos\theta)$ with $\epsilon=r/R_0$:
+    stronger inboard, weaker outboard (Fig.~\ref{fig:cyltorus}b). Because
+    $\cos\theta\,e^{im\theta} = \tfrac12\bigl(e^{i(m+1)\theta}+e^{i(m-1)\theta}\bigr)$, this
+    variation turns part of harmonic $m$ into $m\pm1$. The two waves are no longer independent.
+  \item \textbf{An avoided crossing.} Two coupled oscillators with equal frequencies do not keep
+    that frequency: they mix into two combinations, one above and one below it. The same happens
+    at the crossing. The X splits into an upper and a lower branch (solid lines in
+    Fig.~\ref{fig:continuum}), and between them lies a band of frequencies, of width of order
+    $\epsilon\,\omega$, that no continuum reaches over a range of radii. This band is the
+    \textbf{toroidicity gap}.
+\end{enumerate}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=8.2cm, y=4.6cm, declare function={
     qq(\r)=1+2*\r*\r;
     c1(\r)=abs(1-1/qq(\r));
     c2(\r)=abs(1-2/qq(\r));
     lo(\r)=(c1(\r)+c2(\r))/2 - sqrt(((c1(\r)-c2(\r))/2)^2 + 0.0036);
     hi(\r)=(c1(\r)+c2(\r))/2 + sqrt(((c1(\r)-c2(\r))/2)^2 + 0.0036);
   }]
-  \draw[->] (0,0) -- (1.05,0) node[right, font=\small]{$r/a$};
-  \draw[->] (0,0) -- (0,1.12) node[above, font=\small]{$\omega R_0/v_A$};
-  \draw[ink2!50, dashed, domain=0.02:1, samples=80, smooth] plot (\x,{c1(\x)});
-  \draw[ink2!50, dashed, domain=0.02:1, samples=80, smooth] plot (\x,{c2(\x)});
-  \draw[caqua!80!black, thick, domain=0.02:1, samples=120, smooth] plot (\x,{lo(\x)});
-  \draw[caqua!80!black, thick, domain=0.02:1, samples=120, smooth] plot (\x,{hi(\x)});
+  % gap (shaded) and its frequency
   \fill[cblue!12] (0.2,0.3333-0.06) rectangle (0.9,0.3333+0.06);
-  \draw[cblue, line width=1.6pt] (0.3,0.3333) -- (0.75,0.3333);
-  \node[font=\footnotesize, text=cblue, anchor=west] at (0.76,0.37) {TAE: discrete mode in the gap};
-  \node[font=\footnotesize, text=caqua!70!black, anchor=west] at (0.6,0.95) {torus: a gap opens};
-  \draw[ink2, dotted] (0.5,0) -- (0.5,0.34) node[pos=0, below, font=\footnotesize]{$q=(m{+}\frac12)/n$};
+  \draw[ink2!60, dotted] (0,0.3333) -- (0.2,0.3333);
+  \draw[ink2!60, dotted] (0.5,0) -- (0.5,0.3333-0.06);
+  \draw[ink2!60, dotted] (0.7071,0) -- (0.7071,0.04);
+  % axes and ticks
+  \draw[->] (0,0) -- (1.06,0) node[right, font=\small]{$r/a$};
+  \draw[->] (0,0) -- (0,1.1) node[above, font=\small]{$\omega R_0/v_A$};
+  \foreach \x/\l in {0/0, 1/1}{ \draw (\x,0) -- (\x,-0.02) node[below, font=\footnotesize]{$\l$}; }
+  \draw (0.5,0) -- (0.5,-0.02) node[below, font=\footnotesize, align=center]{$0.5$\\$q=\frac32$};
+  \draw (0.7071,0) -- (0.7071,-0.02) node[below, font=\footnotesize, align=center]{$0.71$\\$q=2$};
+  \foreach \y/\l in {0.3333/\frac13, 1/1}{ \draw (0,\y) -- (-0.012,\y) node[left, font=\footnotesize]{$\l$}; }
+  % torus: the two branches (solid); cylinder: two crossing curves (dashed, on top)
+  \draw[caqua!80!black, line width=1.3pt, domain=0.02:1, samples=150, smooth] plot (\x,{lo(\x)});
+  \draw[caqua!80!black, line width=1.3pt, domain=0.02:1, samples=150, smooth] plot (\x,{hi(\x)});
+  \draw[ink2, dashed, line width=0.6pt, domain=0.02:1, samples=100, smooth] plot (\x,{c1(\x)});
+  \draw[ink2, dashed, line width=0.6pt, domain=0.02:1, samples=100, smooth] plot (\x,{c2(\x)});
+  % TAE
+  \draw[cblue, line width=2pt] (0.3,0.3333) -- (0.75,0.3333);
+  % in-plot labels
+  \node[font=\footnotesize, text=cblue!80!black] at (0.25,0.3333) {gap};
+  \node[font=\footnotesize, text=cblue, anchor=west] at (0.76,0.3333) {TAE};
+  \node[font=\footnotesize, anchor=south west] at (0.03,0.99) {$m=2$};
+  \node[font=\footnotesize, anchor=south east] at (0.2,0.075) {$m=1$};
+  \node[font=\footnotesize, anchor=west] at (1.0,{c1(1)}) {$m=1$};
+  \node[font=\footnotesize, anchor=west] at (1.0,{lo(1)}) {$m=2$};
+  % legend
+  \begin{scope}[shift={(1.17,0.95)}, font=\footnotesize]
+    \draw[ink2, dashed, line width=0.6pt] (0,0) -- (0.07,0);
+    \node[anchor=west, align=left] at (0.08,0) {cylinder: $m=1$ and $m=2$\\cross (X at $r/a=0.5$)};
+    \draw[caqua!80!black, line width=1.3pt] (0,-0.2) -- (0.07,-0.2);
+    \node[anchor=west, align=left] at (0.08,-0.2) {torus: upper and\\lower branch};
+    \fill[cblue!12] (0,-0.43) rectangle (0.07,-0.37);
+    \node[anchor=west, align=left] at (0.08,-0.4) {gap: no continuum};
+    \draw[cblue, line width=2pt] (0,-0.55) -- (0.07,-0.55);
+    \node[anchor=west, align=left] at (0.08,-0.55) {TAE: one frequency,\\many radii};
+  \end{scope}
 \end{tikzpicture}
-\caption{Shear Alfv\'en continuum for one $n$ and two neighbouring $m$ (here $q=1+2r^2$, $n=1$,
-$m=1,2$). Dashed: cylindrical continua. Solid: toroidal coupling splits them. A mode in the gap
-does not touch the continuum, so it escapes continuum damping and can be destabilised by fast ions.}
+\caption{Toroidal coupling turns the crossing of two continua into a gap, and the TAE lives in
+it. Shear Alfv\'en continuum $\omega_A(r)$ for $n=1$, $m=1,2$ and $q=1+2r^2$. Dashed: the
+cylinder; the two curves cross at $r/a=0.5$ ($q=\frac32$), $\omega R_0/v_A=\frac13$. Solid: the
+torus; the curves reconnect into an upper and a lower branch, each $m{=}2$-like on one side of
+the crossing and $m{=}1$-like on the other. The $m=2$ curve reaches zero at $q=2$, where
+$k_\parallel=0$. The TAE (blue bar) has one frequency, extends over a range of radii and touches
+no continuum, so it escapes continuum damping. The coupling strength, and so the gap width, is
+illustrative.}
 \label{fig:continuum}
 \end{figure}
+
+\begin{intuition}[Intuition: a band gap like a crystal's]
+Along a field line, $|B|$ varies periodically, with period $L = 2\pi q R_0$: one poloidal turn
+(Fig.~\ref{fig:cyltorus}b). At the crossing $|k_\parallel| = 1/(2qR_0)$, so the wavelength is
+$2\pi/|k_\parallel| = 4\pi q R_0 = 2L$. That is the Bragg condition: each wave is reflected into
+the counter-propagating one. The two combine into standing waves, one with its amplitude where
+$B$ is strong and one where $B$ is weak. Since $v_A\propto B$ they have different frequencies,
+and no travelling wave exists between them. Electrons in a crystal lattice get their band gaps
+the same way.
+\end{intuition}
+
+\textbf{The TAE.} A global mode whose frequency lies in the gap meets no resonant surface, so it
+loses no energy to the continuum. Such a discrete mode exists: the \textbf{toroidal Alfv\'en
+eigenmode} (TAE), near the frequency of the crossing, $|k_\parallel|\,v_A$ with
+$|k_\parallel|=1/(2qR_0)$:
+\begin{equation}
+  \omega_{\text{TAE}} \approx \frac{v_A}{2 q R_0},\qquad f_{\text{TAE}}\approx 50\text{--}250\,\text{kHz in DIII-D}.
+\end{equation}
+Its fixed frequency comes from the equilibrium, not from the fast ions; the fast ions only
+drive it. In reversed-shear plasmas a second family lives near $q_{\min}$: the \textbf{RSAE}
+(Alfv\'en cascade), whose frequency sweeps as $q_{\min}$ evolves.
 
 \textbf{Damping} of a gap mode (the $\gd$ of BB) comes from what remains: continuum damping where the
 mode tail touches the continuum edges, radiative damping (coupling to kinetic Alfv\'en waves), ion
