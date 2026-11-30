@@ -12,6 +12,17 @@ ENTITY = {"MPPI": C["blue"], "LQR": C["orange"], "Uncontrolled": C["aqua"], "Ene
           "Computed torque": C["magenta"],
           "Reference": "#52514e"}
 INK, INK2, SURFACE = "#0b0b0b", "#52514e", "#fcfcfb"
+# Colour map for signed fields (perturbations): symmetric limits, white at zero
+CMAP_DIVERGING = "RdBu_r"
+# Named sizes for multi-panel diagnostics (apply() leaves the global defaults unchanged)
+LEGEND_SMALL = 8          # legend font size in crowded panels
+PANEL_TITLE = 10          # font size of panel labels "(a) ..."
+REF_LW = 1.0              # reference, theory and threshold lines
+
+
+def image_panel(ax):
+    """An axis showing an image (pcolormesh/imshow): no grid over the data."""
+    ax.grid(False)
 
 
 def apply():

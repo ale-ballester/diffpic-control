@@ -46,3 +46,32 @@ reproduced to float32 round-off only: PIC runs on the GPU are not bit-reproducib
 (scatter-add deposit with atomic adds; two old runs with the same physics differ at the
 same level), while the new plotting code reproduces its figures byte for byte from the
 original data (`docs/run_log.md`, 2026-11-27).
+
+## 2026-11-30 — Berk–Breizman solver: theory-verified, drive source tapered at the velocity edges
+
+**What.** `src/berk_breizman.py` is a JAX solver of the 1D Berk–Breizman model, written
+and verified against theory (truncated-grid dispersion relation, drive scaling, trapping
+saturation, momentum–wave budget, phase rotation, clump frequency shift, second order in
+dt), not against `docs/berk_breizman_explorer.html`. Step: symmetric Strang
+C W X U X W C (Krook × Crank–Nicolson collisions, exact wave sub-step, exact spectral
+ξ-streaming as explicit real DFTs, cubic-spline semi-Lagrangian u-shift with the drive
+source). New option `BerkBreizman(drive_taper=a)`: the source −sE is multiplied by a window
+`drive_window` (1 inside |u| ≤ L − a, cos² to 0 at ±L) and applied exactly along the
+characteristics of the u-shift as −s[W(u) − W(u − Eτ)], W = `drive_window_integral`.
+Default a = 0 keeps the untapered step bit for bit. Evidence:
+`results/runs/2026-11-30_bb_solver_diagnostics`.
+
+**Why.** With an untapered source the momentum–wave budget does not close: particles at
+the Dirichlet edges u = ±L carry a driven response ~|A|/L, oscillate across the edge and
+are replaced by zeros; each carries momentum ~L, so the leak ~s|A|² does not shrink with L
+(defect levels off at ~2–3 % of the exchanged momentum as dt → 0). Tapering removes it.
+Applying the tapered source as −s w(u)Eτ after the shift is first order in dt wherever w
+varies (momentum P was 19 % off at dt = 0.04); the exact characteristic integral restores
+second order (budget defect 1e-3 at dt = 0.04, falling as dt²). This matters for the
+control objective, which is built from the wave-driven flux in u.
+
+**Rejected.** Testing the budget only up to a measured edge leak (keeps the artifact in
+the model). Making the taper the default now (would change every untapered result without
+a decision on the width; to settle in the regime scan). Lagrange interpolation and a
+diffusion floor as in the explorer (not needed for stability; they add damping).
+`jnp.fft` for the ξ-streaming (XLA CPU FFT rejects the array layouts of this step).
