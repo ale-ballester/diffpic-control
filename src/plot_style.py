@@ -10,14 +10,21 @@ SERIES = [C["blue"], C["orange"], C["aqua"], C["yellow"], C["magenta"], C["green
 # Entity -> colour (colour follows the entity, never its rank)
 ENTITY = {"MPPI": C["blue"], "LQR": C["orange"], "Uncontrolled": C["aqua"], "Energy+LQR": C["yellow"],
           "Computed torque": C["magenta"],
+          "JAX solver": C["blue"], "Explorer solver": C["orange"],
           "Reference": "#52514e"}
 INK, INK2, SURFACE = "#0b0b0b", "#52514e", "#fcfcfb"
+# Berk-Breizman regimes (classifier labels): colour follows the regime
+REGIME = {"damped": C["blue"], "steady": C["aqua"], "periodic": C["yellow"], "chaotic": C["magenta"],
+          "runaway": C["red"]}
 # Colour map for signed fields (perturbations): symmetric limits, white at zero
 CMAP_DIVERGING = "RdBu_r"
+# Colour map for magnitudes (spectrograms): white at zero
+CMAP_SEQUENTIAL = "Greys"
 # Named sizes for multi-panel diagnostics (apply() leaves the global defaults unchanged)
 LEGEND_SMALL = 8          # legend font size in crowded panels
 PANEL_TITLE = 10          # font size of panel labels "(a) ..."
 REF_LW = 1.0              # reference, theory and threshold lines
+DENSE_LW = 0.6            # long, rapidly oscillating time series
 
 
 def image_panel(ax):
