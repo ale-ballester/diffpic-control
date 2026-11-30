@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Berk–Breizman Explorer</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<script>window.MathJax={tex:{inlineMath:[['\\(','\\)']],displayMath:[['\\[','\\]']]},svg:{fontCache:'global'},options:{enableMenu:false}};</script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/mathjax/3.2.2/es5/tex-svg.js" onerror="var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-svg.js';document.head.appendChild(s)"></script>
+<style>
+/* VOICE technical explainer for a plasma-control researcher; exact, dense, calm
+   IDEA a tokamak control-room diagnostic console: phase space, Mirnov spectrogram and the machine cross-section
+   PICTURE live δf(ξ,u) heatmap, spectrogram, amplitude, and a poloidal cross-section where the TAE breathes with the simulation
+   COLOUR white ground, ink #0b0b10, cobalt #1240e0 title strip; dark instrument panels; holes blue, clumps orange; mode field mint/violet
+   TYPE Space Grotesk 600 + Inter, math in TeX (MathJax SVG)
+   LAYOUT strip title; console grid; controls; machine view beside its legend; regime map; context. Phone stacks */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0a0d18);--ink:light-dark(#0b0b10,#e9ecf5);--mut:light-dark(#4a5060,#a3aabb);--pale:light-dark(#eef2ff,#141a2e);--line:light-dark(#d5dae6,#262d44);--co:#1240e0;--co2:light-dark(#1240e0,#7d9bff);--panel:#0c0f17;--hole:#3d7bff;--clump:#ff7a2e}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Space Grotesk",Inter,sans-serif;letter-spacing:-.02em;line-height:1.08;margin:0}
+mjx-container{font-size:105%!important}
+mjx-container[display=true]{margin:.4em 0!important;overflow-x:auto;overflow-y:hidden}
+.band{padding:clamp(20px,3vw,40px) max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.strip{background:var(--co);color:#fff}
+.strip h1{font-size:clamp(30px,4.4vw,46px);font-weight:600;text-wrap:balance}
+.strip p{margin:.6em 0 0;max-width:70ch;color:#dfe6ff}
+.console{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:14px;margin-top:4px}
+.pane{background:var(--panel);border-radius:6px;padding:10px 12px 12px;color:#dfe4f2}
+.pane h3{font-size:15px;font-weight:600;color:#fff;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:baseline}
+.pane h3 span{font:13px Inter,sans-serif;color:#9aa3bb}
+.fig{position:relative;margin-top:8px;overflow:hidden}
+.fig canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+.ov{position:absolute;font-size:13px;color:#9aa3bb;white-space:nowrap;pointer-events:none;line-height:1}
+.ov.ink{color:var(--ink)}
+#psFig{height:clamp(300px,44vw,470px)}
+#spFig{height:clamp(170px,21vw,220px)}
+#amFig{height:clamp(130px,15vw,170px)}
+#tkFig{height:clamp(380px,48vw,540px)}
+.right{display:grid;gap:14px;align-content:start}
+.ctl{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:14px;margin-top:14px}
+.box{background:var(--pale);border:1px solid var(--line);border-radius:6px;padding:14px}
+.box h3{font-size:16px;margin-bottom:10px}
+.presets{display:flex;flex-wrap:wrap;gap:8px}
+button{font:500 15px Inter,sans-serif;min-height:44px;padding:0 14px;border-radius:5px;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer}
+button:hover{border-color:var(--co2)}
+button:focus-visible,input:focus-visible{outline:3px solid var(--co2);outline-offset:2px}
+button.on{background:var(--co);border-color:var(--co);color:#fff}
+.run{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;align-items:center}
+.sl{display:grid;grid-template-columns:9.5em minmax(0,1fr) 3.6em;align-items:center;gap:10px;min-height:44px}
+.sl label{font-size:15px}
+.sl output{font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
+input[type=range]{width:100%;height:44px;accent-color:var(--co);background:transparent}
+.chk{display:flex;gap:16px;flex-wrap:wrap;margin-top:6px;font-size:15px}
+.chk label{display:flex;gap:6px;align-items:center;min-height:36px}
+.chk input{width:18px;height:18px;accent-color:var(--co)}
+.read{display:grid;grid-template-columns:repeat(auto-fit,minmax(8.5em,1fr));gap:10px;margin-top:12px}
+.read div{border-top:2px solid var(--ink);padding-top:4px}
+.read b{display:block;font:600 clamp(20px,2.4vw,26px) "Space Grotesk",sans-serif;font-variant-numeric:tabular-nums;white-space:nowrap}
+.read small{color:var(--mut);font-size:13px}
+#warn{display:none;margin-top:10px;padding:10px 12px;border-left:4px solid var(--clump);background:var(--bg);font-size:15px}
+#mapFig{height:270px}
+.note{font-size:13px;color:var(--mut);margin:8px 0 0}
+.lg{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:13px;margin-top:8px;color:var(--mut)}
+.lg i{display:inline-block;width:12px;height:12px;border-radius:2px;margin-right:5px;vertical-align:-1px}
+.keys{list-style:none;padding:0;margin:0}
+.keys li{display:grid;grid-template-columns:26px minmax(0,1fr);gap:10px;margin-bottom:10px;max-width:none}
+.sw{width:22px;height:22px;border-radius:4px;margin-top:2px}
+.tkread{display:grid;grid-template-columns:repeat(auto-fit,minmax(9em,1fr));gap:10px;margin-top:6px}
+.tkread div{border-top:2px solid var(--ink);padding-top:4px}
+.tkread b{display:block;font:600 24px "Space Grotesk",sans-serif;font-variant-numeric:tabular-nums}
+.tkread small{color:var(--mut);font-size:13px}
+.cols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(20px,4vw,56px)}
+.sec h2{font-size:clamp(24px,3vw,32px);margin-bottom:12px;text-wrap:balance}
+.sec p{margin:0 0 12px;max-width:68ch}
+.eq{background:var(--pale);border:1px solid var(--line);padding:6px 14px;border-radius:6px;overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:600}
+td:first-child{white-space:nowrap}
+ul{padding-left:1.2em;margin:0 0 12px}li{margin-bottom:6px;max-width:68ch}
+a{color:var(--co2)}
+.refs{font-size:14px;color:var(--mut)}
+@media(max-width:860px){.console,.ctl,.cols{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){.sl{grid-template-columns:7.6em minmax(0,1fr) 3.2em}table{font-size:13px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:8px}.stack td{border:0;padding:2px 0;white-space:normal}.stack td::before{content:attr(data-l);display:block;font-size:12px;color:var(--mut)}}
+</style>
+</head>
+<body>
+<header class="band strip"><div class="wrap">
+<h1>Berk–Breizman: one wave, one resonance, every behaviour of an Alfvén eigenmode</h1>
+<p>A live 1D bump-on-tail simulation with source, drag and diffusion. It runs in your browser, normalised to the linear growth rate \(\gamma_L = 1\). Holes are blue and clumps are orange. The spectrogram is what a Mirnov coil would show, and the cross-section below shows the same mode inside a tokamak.</p>
+</div></header>
+
+<main class="band"><div class="wrap">
+<section class="console" aria-label="Simulation">
+  <div class="pane">
+    <h3>Fast-particle phase space \(\delta f(\xi,u)\) <span>two wavelengths shown</span></h3>
+    <div class="fig" id="psFig"><canvas id="ps"></canvas></div>
+  </div>
+  <div class="right">
+    <div class="pane"><h3>Spectrogram of the mode <span>\(\delta\omega/\gamma_L\) vs \(\gamma_L t\)</span></h3><div class="fig" id="spFig"><canvas id="sp"></canvas></div></div>
+    <div class="pane"><h3>Mode amplitude <span>\(\omega_b^2=|A|\), log scale</span></h3><div class="fig" id="amFig"><canvas id="am"></canvas></div></div>
+  </div>
+</section>
+
+<section class="ctl">
+  <div class="box">
+    <h3>Regimes</h3>
+    <div class="presets" id="presets"></div>
+    <div class="run">
+      <button id="play" class="on" aria-pressed="true">Pause</button>
+      <button id="reset">Restart from noise</button>
+      <button id="kick">Kick the mode ×5</button>
+    </div>
+    <div class="read">
+      <div><small>Time</small><b id="rT">0</b><small>\(\gamma_L t\)</small></div>
+      <div><small>Bounce freq.</small><b id="rW">0</b><small>\(\omega_b/\gamma_L\)</small></div>
+      <div><small>Net linear drive</small><b id="rG">0</b><small>\((\gamma_L-\gamma_d)/\gamma_L\)</small></div>
+      <div><small>Strongest line</small><b id="rF">0</b><small>\(\delta\omega/\gamma_L\)</small></div>
+    </div>
+    <p id="desc" class="note"></p>
+    <div id="warn" role="status"></div>
+  </div>
+  <div class="box">
+    <h3>Knobs (live)</h3>
+    <div class="sl"><label for="gd">Damping \(\gamma_d\)</label><input type="range" id="gd" min="0" max="1.2" step="0.01"><output id="gdO"></output></div>
+    <div class="sl"><label for="na">Krook \(\nu_a\)</label><input type="range" id="na" min="0" max="1.5" step="0.01"><output id="naO"></output></div>
+    <div class="sl"><label for="nf">Drag \(\nu_f\)</label><input type="range" id="nf" min="0" max="0.3" step="0.005"><output id="nfO"></output></div>
+    <div class="sl"><label for="nd">Diffusion \(\nu_d\)</label><input type="range" id="nd" min="0" max="0.3" step="0.005"><output id="ndO"></output></div>
+    <div class="sl"><label for="spd">Speed</label><input type="range" id="spd" min="1" max="24" step="1"><output id="spdO"></output></div>
+    <div class="chk">
+      <label><input type="checkbox" id="sep" checked> Separatrix</label>
+      <label><input type="checkbox" id="noise"> Mirnov noise</label>
+    </div>
+    <p class="note">All rates are in units of \(\gamma_L\). Moving a knob mid-run acts like an actuator. Try raising \(\gamma_d\) during a chirp.</p>
+  </div>
+</section>
+
+<section class="ctl">
+  <div class="pane">
+    <h3>The same mode in a tokamak <span>poloidal cross-section, schematic</span></h3>
+    <div class="fig" id="tkFig"><canvas id="tk"></canvas></div>
+  </div>
+  <div class="box">
+    <h3>What the machine view shows</h3>
+    <ul class="keys">
+      <li><span class="sw" style="background:linear-gradient(90deg,#8f6cff,#0f1424,#4fe3b5)"></span><span><b>Mode field.</b> A toroidal Alfvén eigenmode made of two coupled poloidal harmonics, \(\tilde B_r \propto \mathrm{Re}\!\left[A\,e^{-i\omega t}\right]\left(e^{im\theta}+e^{i(m+1)\theta}\right)\) with \(m=3\). It sits in the continuum gap at \(q=(m+\tfrac12)/n\) and balloons on the outboard side. Brightness follows \(\omega_b\) from the simulation.</span></li>
+      <li><span class="sw" style="background:#ff7a2e;border-radius:50%"></span><span><b>Resonant fast ions.</b> These satisfy \(\omega = n\,\omega_\varphi - p\,\omega_\theta\), so they are the particles near \(u=0\) in the phase-space plot. The mode kicks them radially; with large \(\omega_b\) they random-walk outward.</span></li>
+      <li><span class="sw" style="background:#cfd6ea;border-radius:50%"></span><span><b>Non-resonant fast ions</b> on passing and banana orbits. They see the wave but average it out.</span></li>
+      <li><span class="sw" style="background:#ffd43b"></span><span><b>Mirnov coils</b> on the wall measure \(\partial_t \tilde B\), so they record \(A(t)\) and nothing else. Their glow is the local signal.</span></li>
+      <li><span class="sw" style="background:#ff3b3b;border-radius:50%"></span><span><b>Lost fast ions</b> reach the first wall and flash there. The rotation speed follows \(\omega_0+\delta\omega\), slowed for display, so it visibly changes during a chirp.</span></li>
+    </ul>
+    <div class="tkread">
+      <div><small>Fast ions lost</small><b id="rLoss">0</b><small>count since restart</small></div>
+      <div><small>Loss rate</small><b id="rRate">0</b><small>per \(100/\gamma_L\)</small></div>
+    </div>
+    <p class="note">Mode structure, orbits and losses are illustrative. Only the amplitude, phase and frequency come from the 1D simulation. The radial kick scales as \(\omega_b^2\sqrt{\Delta t}\).</p>
+  </div>
+</section>
+
+<section class="ctl">
+  <div class="box">
+    <h3>Regime map from this model (Krook only, \(\nu_f=\nu_d=0\))</h3>
+    <div class="fig" id="mapFig"><canvas id="map"></canvas></div>
+    <div class="lg" id="mapLg"></div>
+    <p class="note">Each cell is a \(400/\gamma_L\) run of exactly this solver, classified from the amplitude in the second half. Click a cell to run it. The white ring marks your current knobs.</p>
+  </div>
+  <div class="box">
+    <h3>How to read the console</h3>
+    <ul>
+      <li><b>Phase space</b>: horizontal is the wave phase \(\xi = kx-\omega_0 t\), vertical is the distance from resonance, \(u = k(v-\omega_0/k)/\gamma_L\). Particles inside the dashed separatrix \(u=\pm\sqrt{2|A|\,(1+\sin(\xi+\varphi))}\) are trapped and flatten the gradient.</li>
+      <li><b>Hole–clump pairs</b>: blue holes drift up and orange clumps drift down. Each carries its own trapped wave packet, so the frequency splits into a "pitchfork". Early on, \(\delta\omega\propto\sqrt{t}\).</li>
+      <li><b>Amplitude</b>: a straight line during linear growth with slope \(\gamma_L-\gamma_d\). The dotted line is collisionless trapping saturation at \(\omega_b\approx 3.2\,\gamma_L\).</li>
+      <li><b>Mirnov noise</b> adds white noise to the measured \(A(t)\). That is all a magnetic probe sees: \(f\) itself is never measured.</li>
+    </ul>
+  </div>
+</section>
+</div></main>
+
+<section class="band" style="border-top:1px solid var(--line)"><div class="wrap cols">
+  <div class="sec">
+    <h2>The model is a 1D picture of resonant fast ions in a torus</h2>
+    <p>Near one resonance, the 3D drift-orbit problem for fast ions driving an Alfvén eigenmode reduces to a 1D bump-on-tail problem. Berk and Breizman added the relaxation processes that keep a real distribution from simply flattening. This page solves, with semi-Lagrangian splitting:</p>
+    <div class="eq">\[\partial_t f + u\,\partial_\xi f + \mathrm{Re}\!\left(A e^{i\xi}\right)\partial_u f = -\nu_a (f-F_0) + \nu_f^2\,\partial_u (f-F_0) + \nu_d^3\,\partial_u^2 (f-F_0)\]
+    \[\frac{dA}{dt} = -\frac{2}{\pi}\left\langle (f-F_0)\,e^{-i\xi}\right\rangle_{\xi,u} - \gamma_d A,\qquad F_0 = u,\qquad \omega_b^2 = |A|\]</div>
+    <p class="note">Grid \(64\times256\) over \(u\in[-16,16]\). A diffusion floor of \(\nu_d=0.004\) controls filamentation. The linear growth rate (\(\approx 0.94\,\gamma_L\)) and collisionless saturation (\(\omega_b\approx3.2\,\gamma_L\)) were checked against theory.</p>
+    <div style="overflow-x:auto"><table class="stack">
+      <thead><tr><th>Symbol</th><th>In the model</th><th>In a tokamak or stellarator</th></tr></thead>
+      <tbody>
+        <tr><td data-l="Symbol">\(A e^{i\xi}\)</td><td data-l="Model">one electrostatic wave</td><td data-l="Device">a TAE, RSAE or GAE with fixed spatial structure; \(\omega_0\) is set by a gap in the Alfvén continuum</td></tr>
+        <tr><td data-l="Symbol">\(u\)</td><td data-l="Model">velocity offset from resonance</td><td data-l="Device">mismatch \(\omega - n\omega_\varphi - p\,\omega_\theta\) of fast-ion orbit frequencies, mostly in canonical momentum \(P_\varphi\)</td></tr>
+        <tr><td data-l="Symbol">\(F_0' &gt; 0\)</td><td data-l="Model">bump-on-tail slope</td><td data-l="Device">radial gradient \(\partial F/\partial P_\varphi\) of NBI ions or fusion alphas: the free energy</td></tr>
+        <tr><td data-l="Symbol">\(\gamma_d\)</td><td data-l="Model">background damping</td><td data-l="Device">continuum, radiative and thermal Landau damping</td></tr>
+        <tr><td data-l="Symbol">\(\nu_a\)</td><td data-l="Model">Krook source/sink</td><td data-l="Device">replenishment by the beam, orbit losses, decorrelation</td></tr>
+        <tr><td data-l="Symbol">\(\nu_f\)</td><td data-l="Model">dynamical friction</td><td data-l="Device">electron drag slowing fast ions down; breaks hole/clump symmetry</td></tr>
+        <tr><td data-l="Symbol">\(\nu_d\)</td><td data-l="Model">velocity diffusion</td><td data-l="Device">pitch-angle scattering, plus diffusion from background microturbulence</td></tr>
+      </tbody>
+    </table></div>
+  </div>
+  <div class="sec">
+    <h2>Why it matters for burning plasmas, and for your controller</h2>
+    <ul>
+      <li><b>Alphas will drive these modes in ITER and reactors.</b> Alfvén eigenmodes can carry fast ions out before they heat the plasma, which costs heating power and can damage the first wall.</li>
+      <li><b>The regimes are seen in real machines.</b> Repeated chirping TAE bursts on MAST have been interpreted with this model. On NSTX, bursts sweeping up and down at once match hole–clump theory.</li>
+      <li><b>Chirping is transport.</b> Holes and clumps move particles across the resonance. Steady saturated modes are relatively benign; explosive sweeping modes are not.</li>
+      <li><b>It is a diagnostic.</b> Sweep rates and regime boundaries depend on \(\nu_a\), \(\nu_f\) and \(\nu_d\). Measured spectrograms have been used to infer effective collisionality near the resonance.</li>
+    </ul>
+    <h3 style="font-size:19px;margin:18px 0 8px">As a control benchmark</h3>
+    <ul>
+      <li><b>Slow and near-marginal.</b> The growth time is about \(1/(\gamma_L-\gamma_d)\), often hundreds of µs to ms in a device, unlike two-stream.</li>
+      <li><b>Partially observed.</b> You measure the complex \(A(t)\) on a few edge coils, with noise and delay. You never see \(\delta f\), and the holes and clumps that decide the future are hidden.</li>
+      <li><b>Indirect actuators.</b> ECH/ECCD, beam timing and geometry, and ICRH change the drive, damping or effective collisions. Joint DIII-D and ASDEX Upgrade experiments found ECH can strongly modify AE activity, depending on where it is deposited.</li>
+      <li><b>The linear margin is a poor guide.</b> The saturated state depends on the collision mix, not just \(\gamma_L-\gamma_d\). With drag, hole–clump structures can survive, and are predicted to grow, even near or beyond linear marginal stability. Use "Kick" during a run to probe this.</li>
+    </ul>
+    <p class="refs">Further reading: Berk, Breizman and Pekker, PRL 76 (1996); Lilley, Breizman and Sharapov, PRL 102 (2009); <a href="https://eprints.whiterose.ac.uk/7249/">Vann, Dendy and Gryaznevich, PoP 12 (2005), MAST chirping</a>; <a href="https://publications.lib.chalmers.se/records/fulltext/128616/local_128616.pdf">Lilley, Breizman and Sharapov, PoP 17 (2010), drag and diffusion</a>; <a href="https://archive.aps.org/dpp/2018/yi2/2">Van Zeeland, APS DPP 2018, ECH effect on AEs</a>.</p>
+  </div>
+</div></section>
+
+<script>
+{
+const REGIME = [{"gd":0.05,"na":0.02,"cls":"periodic"},{"gd":0.05,"na":0.1067,"cls":"steady"},{"gd":0.05,"na":0.5696,"cls":"runaway"},{"gd":0.15,"na":0.02,"cls":"chaotic"},{"gd":0.15,"na":0.1067,"cls":"steady"},{"gd":0.15,"na":0.5696,"cls":"steady"},{"gd":0.25,"na":0.02,"cls":"chaotic"},{"gd":0.25,"na":0.1067,"cls":"periodic"},{"gd":0.25,"na":0.5696,"cls":"steady"},{"gd":0.35,"na":0.02,"cls":"chaotic"},{"gd":0.35,"na":0.1067,"cls":"chaotic"},{"gd":0.35,"na":0.5696,"cls":"steady"},{"gd":0.45,"na":0.02,"cls":"chaotic"},{"gd":0.45,"na":0.1067,"cls":"chaotic"},{"gd":0.45,"na":0.5696,"cls":"steady"},{"gd":0.55,"na":0.02,"cls":"chaotic"},{"gd":0.55,"na":0.1067,"cls":"chaotic"},{"gd":0.55,"na":0.5696,"cls":"steady"},{"gd":0.65,"na":0.02,"cls":"chaotic"},{"gd":0.65,"na":0.1067,"cls":"periodic"},{"gd":0.65,"na":0.5696,"cls":"steady"},{"gd":0.75,"na":0.02,"cls":"chaotic"},{"gd":0.75,"na":0.1067,"cls":"chaotic"},{"gd":0.75,"na":0.5696,"cls":"steady"},{"gd":0.85,"na":0.02,"cls":"chaotic"},{"gd":0.85,"na":0.1067,"cls":"chaotic"},{"gd":0.85,"na":0.5696,"cls":"steady"},{"gd":0.95,"na":0.02,"cls":"chaotic"},{"gd":0.95,"na":0.1067,"cls":"periodic"},{"gd":0.95,"na":0.5696,"cls":"chaotic"},{"gd":0.05,"na":0.0304,"cls":"steady"},{"gd":0.05,"na":0.1622,"cls":"steady"},{"gd":0.05,"na":0.8658,"cls":"runaway"},{"gd":0.15,"na":0.0304,"cls":"chaotic"},{"gd":0.15,"na":0.1622,"cls":"steady"},{"gd":0.15,"na":0.8658,"cls":"runaway"},{"gd":0.25,"na":0.0304,"cls":"chaotic"},{"gd":0.25,"na":0.1622,"cls":"periodic"},{"gd":0.25,"na":0.8658,"cls":"steady"},{"gd":0.35,"na":0.0304,"cls":"chaotic"},{"gd":0.35,"na":0.1622,"cls":"periodic"},{"gd":0.35,"na":0.8658,"cls":"steady"},{"gd":0.45,"na":0.0304,"cls":"chaotic"},{"gd":0.45,"na":0.1622,"cls":"periodic"},{"gd":0.45,"na":0.8658,"cls":"steady"},{"gd":0.55,"na":0.0304,"cls":"chaotic"},{"gd":0.55,"na":0.1622,"cls":"periodic"},{"gd":0.55,"na":0.8658,"cls":"steady"},{"gd":0.65,"na":0.0304,"cls":"chaotic"},{"gd":0.65,"na":0.1622,"cls":"periodic"},{"gd":0.65,"na":0.8658,"cls":"steady"},{"gd":0.75,"na":0.0304,"cls":"chaotic"},{"gd":0.75,"na":0.1622,"cls":"periodic"},{"gd":0.75,"na":0.8658,"cls":"steady"},{"gd":0.85,"na":0.0304,"cls":"chaotic"},{"gd":0.85,"na":0.1622,"cls":"periodic"},{"gd":0.85,"na":0.8658,"cls":"steady"},{"gd":0.95,"na":0.0304,"cls":"chaotic"},{"gd":0.95,"na":0.1622,"cls":"periodic"},{"gd":0.95,"na":0.8658,"cls":"periodic"},{"gd":0.05,"na":0.0462,"cls":"steady"},{"gd":0.05,"na":0.2466,"cls":"runaway"},{"gd":0.05,"na":1.3159,"cls":"runaway"},{"gd":0.15,"na":0.0462,"cls":"periodic"},{"gd":0.15,"na":0.2466,"cls":"steady"},{"gd":0.15,"na":1.3159,"cls":"runaway"},{"gd":0.25,"na":0.0462,"cls":"chaotic"},{"gd":0.25,"na":0.2466,"cls":"steady"},{"gd":0.25,"na":1.3159,"cls":"runaway"},{"gd":0.35,"na":0.0462,"cls":"chaotic"},{"gd":0.35,"na":0.2466,"cls":"steady"},{"gd":0.35,"na":1.3159,"cls":"steady"},{"gd":0.45,"na":0.0462,"cls":"chaotic"},{"gd":0.45,"na":0.2466,"cls":"periodic"},{"gd":0.45,"na":1.3159,"cls":"steady"},{"gd":0.55,"na":0.0462,"cls":"chaotic"},{"gd":0.55,"na":0.2466,"cls":"periodic"},{"gd":0.55,"na":1.3159,"cls":"steady"},{"gd":0.65,"na":0.0462,"cls":"chaotic"},{"gd":0.65,"na":0.2466,"cls":"periodic"},{"gd":0.65,"na":1.3159,"cls":"steady"},{"gd":0.75,"na":0.0462,"cls":"chaotic"},{"gd":0.75,"na":0.2466,"cls":"periodic"},{"gd":0.75,"na":1.3159,"cls":"steady"},{"gd":0.85,"na":0.0462,"cls":"chaotic"},{"gd":0.85,"na":0.2466,"cls":"periodic"},{"gd":0.85,"na":1.3159,"cls":"steady"},{"gd":0.95,"na":0.0462,"cls":"chaotic"},{"gd":0.95,"na":0.2466,"cls":"steady"},{"gd":0.95,"na":1.3159,"cls":"damped"},{"gd":0.05,"na":0.0702,"cls":"steady"},{"gd":0.05,"na":0.3748,"cls":"runaway"},{"gd":0.05,"na":2,"cls":"runaway"},{"gd":0.15,"na":0.0702,"cls":"chaotic"},{"gd":0.15,"na":0.3748,"cls":"steady"},{"gd":0.15,"na":2,"cls":"runaway"},{"gd":0.25,"na":0.0702,"cls":"chaotic"},{"gd":0.25,"na":0.3748,"cls":"steady"},{"gd":0.25,"na":2,"cls":"runaway"},{"gd":0.35,"na":0.0702,"cls":"chaotic"},{"gd":0.35,"na":0.3748,"cls":"steady"},{"gd":0.35,"na":2,"cls":"runaway"},{"gd":0.45,"na":0.0702,"cls":"chaotic"},{"gd":0.45,"na":0.3748,"cls":"steady"},{"gd":0.45,"na":2,"cls":"steady"},{"gd":0.55,"na":0.0702,"cls":"chaotic"},{"gd":0.55,"na":0.3748,"cls":"steady"},{"gd":0.55,"na":2,"cls":"steady"},{"gd":0.65,"na":0.0702,"cls":"chaotic"},{"gd":0.65,"na":0.3748,"cls":"steady"},{"gd":0.65,"na":2,"cls":"steady"},{"gd":0.75,"na":0.0702,"cls":"chaotic"},{"gd":0.75,"na":0.3748,"cls":"steady"},{"gd":0.75,"na":2,"cls":"steady"},{"gd":0.85,"na":0.0702,"cls":"chaotic"},{"gd":0.85,"na":0.3748,"cls":"steady"},{"gd":0.85,"na":2,"cls":"chaotic"},{"gd":0.95,"na":0.0702,"cls":"chaotic"},{"gd":0.95,"na":0.3748,"cls":"steady"},{"gd":0.95,"na":2,"cls":"damped"}];
+const $=id=>document.getElementById(id);
+function tex(el){const M=window.MathJax;if(M&&M.startup&&M.startup.promise&&M.typesetPromise){M.startup.promise=M.startup.promise.then(()=>{if(M.typesetClear)M.typesetClear([el]);return M.typesetPromise([el]);}).catch(()=>{});}}
+
+/* ---------- solver ---------- */
+const NX=64,NU=256,L=16,dx=2*Math.PI/NX,du=2*L/(NU-1),C0=2/Math.PI;
+const U=new Float64Array(NU);for(let j=0;j<NU;j++)U[j]=-L+j*du;
+const cs=new Float64Array(NX),sn=new Float64Array(NX);for(let i=0;i<NX;i++){cs[i]=Math.cos(i*dx);sn[i]=Math.sin(i*dx);}
+const S={g:new Float64Array(NX*NU),Ar:1e-3,Ai:0,t:0,p:{gd:.5,na:0,nf:.05,nd:.05}};
+const row=new Float64Array(NX),col=new Float64Array(NU),cp=new Float64Array(NU),rr=new Float64Array(NU),W=new Float64Array(4);
+function w4(t){W[0]=-t*(t-1)*(t-2)/6;W[1]=(t+1)*(t-1)*(t-2)/2;W[2]=-(t+1)*t*(t-2)/2;W[3]=(t+1)*t*(t-1)/6;}
+function shiftXi(tau){const g=S.g;for(let j=1;j<NU-1;j++){const sh=U[j]*tau/dx,fl=Math.floor(sh);w4(1-(sh-fl));const o=j*NX;
+ for(let i=0;i<NX;i++)row[i]=g[o+i];
+ for(let i=0;i<NX;i++){const b=i-fl-1;let v=0;for(let k=0;k<4;k++)v+=W[k]*row[(((b+k-1)%NX)+NX)%NX];g[o+i]=v;}}}
+function shiftU(tau){const g=S.g;for(let i=0;i<NX;i++){const E=S.Ar*cs[i]-S.Ai*sn[i],sh=E*tau/du,fl=Math.floor(sh);w4(1-(sh-fl));
+ for(let j=0;j<NU;j++)col[j]=g[j*NX+i];
+ for(let j=1;j<NU-1;j++){const b=j-fl-1;let v=0;for(let k=0;k<4;k++){const jj=b+k-1;if(jj>0&&jj<NU-1)v+=W[k]*col[jj];}g[j*NX+i]=v-E*tau;}}}
+function collide(dt){const {na,nf,nd}=S.p,g=S.g,D=Math.max(nd,.004)**3,V=nf*nf;
+ if(na>0){const e=Math.exp(-na*dt);for(let k=0;k<g.length;k++)g[k]*=e;}
+ const al=dt*D/(du*du),be=dt*V/(2*du),a=-al+be,b=1+2*al,c=-al-be,n=NU-2;
+ for(let i=0;i<NX;i++){for(let m=0;m<n;m++)rr[m]=g[(m+1)*NX+i];cp[0]=c/b;rr[0]/=b;
+  for(let m=1;m<n;m++){const den=b-a*cp[m-1];cp[m]=c/den;rr[m]=(rr[m]-a*rr[m-1])/den;}
+  for(let m=n-2;m>=0;m--)rr[m]-=cp[m]*rr[m+1];for(let m=0;m<n;m++)g[(m+1)*NX+i]=rr[m];}}
+function wave(tau){const g=S.g;let Jr=0,Ji=0;for(let j=1;j<NU-1;j++){const o=j*NX;for(let i=0;i<NX;i++){const v=g[o+i];Jr+=v*cs[i];Ji-=v*sn[i];}}
+ Jr*=du/NX;Ji*=du/NX;const e=Math.exp(-S.p.gd*tau);S.Ar=S.Ar*e-C0*Jr*tau;S.Ai=S.Ai*e-C0*Ji*tau;}
+function step(dt){wave(dt/2);shiftXi(dt/2);shiftU(dt);shiftXi(dt/2);collide(dt);wave(dt/2);S.t+=dt;}
+
+/* ---------- diagnostics ---------- */
+const DS=0.2,NW=128,HOP=8,NF=97,FMAX=6,MAXC=260,MAXA=2400;
+let sr=[],si=[],nextS=0,spec=[],amp=[],scl=.2,peakF=0;
+function gauss(){return Math.sqrt(-2*Math.log(Math.random()+1e-12))*Math.cos(2*Math.PI*Math.random());}
+function sample(){let r=S.Ar,i=S.Ai;if($('noise').checked){r+=.03*gauss();i+=.03*gauss();}
+ sr.push(r);si.push(i);amp.push([S.t,Math.hypot(S.Ar,S.Ai)]);if(amp.length>MAXA)amp.shift();
+ if(sr.length>=NW&&(sr.length-NW)%HOP===0){const o=sr.length-NW,c=new Float32Array(NF);
+  for(let f=0;f<NF;f++){const w=-FMAX+2*FMAX*f/(NF-1);let R=0,I=0;
+   for(let k=0;k<NW;k++){const h=.5-.5*Math.cos(2*Math.PI*k/(NW-1)),th=-w*k*DS,C=Math.cos(th),Sn=Math.sin(th);R+=h*(sr[o+k]*C-si[o+k]*Sn);I+=h*(sr[o+k]*Sn+si[o+k]*C);}
+   c[f]=Math.hypot(R,I);}
+  spec.push({t:S.t,c});if(spec.length>MAXC)spec.shift();
+  let bi=0;for(let f=1;f<NF;f++)if(c[f]>c[bi])bi=f;peakF=-FMAX+2*FMAX*bi/(NF-1);
+  if(sr.length>4*NW){sr=sr.slice(-NW);si=si.slice(-NW);}}}
+
+/* ---------- ui state ---------- */
+const PRE=[
+ {k:'chirp',n:'Chirping',p:{gd:.5,na:0,nf:.05,nd:.05},d:'Near marginal stability with weak drag and diffusion: hole–clump pairs form again and again and sweep the frequency up and down (MAST/NSTX-like).'},
+ {k:'drag',n:'Drag-dominated',p:{gd:.5,na:0,nf:.1,nd:.1},d:'Stronger drag breaks the symmetry. Drag reinforces holes and weakens clumps, so one branch keeps sweeping while the other fades.'},
+ {k:'steady',n:'Steady',p:{gd:.3,na:.4,nf:0,nd:0},d:'Strong replenishment balances trapping flattening: the mode saturates at a fixed amplitude, the benign case.'},
+ {k:'periodic',n:'Periodic',p:{gd:.5,na:.3,nf:0,nd:0},d:'Less Krook relaxation: the saturated amplitude pulsates at a fixed period, a limit cycle.'},
+ {k:'burst',n:'Bursting',p:{gd:.5,na:.2,nf:0,nd:0},d:'Relaxation oscillations: the drive rebuilds, the mode bursts, flattens the gradient and collapses, reminiscent of bursting beam-driven TAEs.'},
+ {k:'chaos',n:'Chaotic',p:{gd:.5,na:.1,nf:0,nd:0},d:'Weaker relaxation: irregular amplitude and a broadened, wandering spectrum.'},
+ {k:'free',n:'Collisionless',p:{gd:0,na:0,nf:0,nd:0},d:'No damping and no collisions: classic trapping saturation (a BGK state) at \\(\\omega_b\\approx3.2\\,\\gamma_L\\), with decaying bounce oscillations. Watch the losses in the machine view.'}];
+let running=true;
+$('presets').innerHTML=PRE.map(p=>`<button data-k="${p.k}">${p.n}</button>`).join('');
+const KN=['gd','na','nf','nd'];
+function syncOut(){for(const k of KN)$(k+'O').textContent=(+$(k).value).toFixed(k==='gd'||k==='na'?2:3);$('spdO').textContent=$('spd').value+'×';}
+function readKnobs(){for(const k of KN)S.p[k]=+$(k).value;syncOut();}
+function setDesc(t){const d=$('desc');d.textContent=t;tex(d);}
+function reset(A0=1e-3){S.g.fill(0);S.Ar=A0;S.Ai=0;S.t=0;sr=[];si=[];spec=[];amp=[];nextS=0;peakF=0;$('warn').style.display='none';resetIons();}
+function preset(k){const P=PRE.find(x=>x.k===k);for(const n of KN)$(n).value=P.p[n];readKnobs();
+ for(const b of $('presets').children)b.classList.toggle('on',b.dataset.k===k);setDesc(P.d);reset();setRun(true);}
+function setRun(v){running=v;$('play').textContent=v?'Pause':'Play';$('play').classList.toggle('on',v);$('play').setAttribute('aria-pressed',v);}
+$('presets').addEventListener('click',e=>{const b=e.target.closest('button');if(b)preset(b.dataset.k);});
+for(const k of KN)$(k).addEventListener('input',()=>{readKnobs();for(const b of $('presets').children)b.classList.remove('on');setDesc('Custom settings: the knobs act on the running plasma.');});
+$('spd').addEventListener('input',syncOut);
+$('play').addEventListener('click',()=>setRun(!running));
+$('reset').addEventListener('click',()=>{reset();setRun(true);});
+$('kick').addEventListener('click',()=>{S.Ar*=5;S.Ai*=5;if(Math.hypot(S.Ar,S.Ai)<1e-2)S.Ar+=.05;});
+$('spd').value=8;
+
+/* ---------- canvases + TeX overlays ---------- */
+const figs={};
+function setup(id,layout){const c=$(id),ctx=c.getContext('2d');const o={c,ctx,W:0,H:0,fig:c.parentElement,ov:{},layout};
+ const ro=new ResizeObserver(()=>{const r=c.getBoundingClientRect(),d=window.devicePixelRatio||1;o.W=r.width;o.H=r.height;c.width=Math.max(1,r.width*d);c.height=Math.max(1,r.height*d);ctx.setTransform(d,0,0,d,0,0);if(o.layout)o.layout(o);if(id==='map')drawMap();});
+ ro.observe(o.fig);figs[id]=o;return o;}
+// place a TeX label; ax,ay = anchor fractions (0 left/top, .5 centre, 1 right/bottom)
+function lab(o,key,t,x,y,ax=.5,ay=0,cls=''){let e=o.ov[key];if(!e){e=document.createElement('div');e.className='ov '+cls;e.textContent=t;o.fig.appendChild(e);o.ov[key]=e;tex(e);}
+ e.style.left=x+'px';e.style.top=y+'px';e.style.transform=`translate(${-ax*100}%,${-ay*100}%)`;}
+const M={l:40,r:8,t:6,b:22};
+function psGeom(o){const PW=Math.min(90,o.W*.18);return {x0:M.l,x1:o.W-PW-14,y0:M.t,y1:o.H-M.b,px0:o.W-PW,px1:o.W-4};}
+const ps=setup('ps',o=>{const G=psGeom(o);['0','\\(\\pi\\)','\\(2\\pi\\)','\\(3\\pi\\)','\\(4\\pi\\)'].forEach((s,k)=>lab(o,'x'+k,s,G.x0+k/4*(G.x1-G.x0),G.y1+5,.5,0));
+ lab(o,'xt','\\(\\xi\\)',G.x1-4,G.y1-6,1,1);lab(o,'yt','\\(u\\)',G.x0+6,G.y0+4,0,0);lab(o,'pt','\\(\\langle f\\rangle_\\xi\\)',(G.px0+G.px1)/2,G.y1+5,.5,0);});
+const sp=setup('sp',o=>{const y0=M.t,y1=o.H-M.b;[-6,-3,0,3,6].forEach(f=>lab(o,'f'+f,`\\(${f>0?'+':''}${f}\\)`,M.l-6,y0+(FMAX-f)/(2*FMAX)*(y1-y0),1,.5));});
+const AMLO=-3.5,AMHI=2.3;
+const am=setup('am',o=>{const y0=M.t,y1=o.H-M.b;[-3,-2,-1,0,1,2].forEach(e=>lab(o,'e'+e,`\\(10^{${e}}\\)`,M.l-5,y0+(AMHI-e)/(AMHI-AMLO)*(y1-y0),1,.5));});
+const off=document.createElement('canvas');off.width=2*NX;off.height=NU;const offx=off.getContext('2d'),img=offx.createImageData(2*NX,NU);
+const spOff=document.createElement('canvas');spOff.width=MAXC;spOff.height=NF;const spx=spOff.getContext('2d'),spImg=spx.createImageData(MAXC,NF);
+const INF=[[0,0,4],[40,11,84],[101,21,110],[159,42,99],[212,72,66],[245,125,21],[250,193,39],[252,255,164]];
+function inferno(x){x=Math.max(0,Math.min(1,x))*(INF.length-1);const i=Math.min(INF.length-2,Math.floor(x)),t=x-i,a=INF[i],b=INF[i+1];return [a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t,a[2]+(b[2]-a[2])*t];}
+const MID=[12,15,23],HO=[61,123,255],CL=[255,122,46];
+const FONT='12px Inter,sans-serif',TX='#9aa3bb';
+
+function drawPS(){const {ctx,W,H}=ps;if(!W)return;const g=S.g,d=img.data;let mx=0;for(let k=0;k<g.length;k++){const a=Math.abs(g[k]);if(a>mx)mx=a;}
+ scl=.85*scl+.15*Math.max(mx,.05);const prof=new Float64Array(NU);
+ for(let j=0;j<NU;j++){const y=NU-1-j;let s=0;for(let i=0;i<NX;i++){const v=g[j*NX+i];s+=v;const x=Math.sqrt(Math.min(1,Math.abs(v)/scl)),C=v<0?HO:CL;
+  for(const ii of [i,i+NX]){const p=4*(y*2*NX+ii);d[p]=MID[0]+(C[0]-MID[0])*x;d[p+1]=MID[1]+(C[1]-MID[1])*x;d[p+2]=MID[2]+(C[2]-MID[2])*x;d[p+3]=255;}}prof[j]=U[j]+s/NX;}
+ offx.putImageData(img,0,0);const G=psGeom(ps);
+ ctx.clearRect(0,0,W,H);ctx.imageSmoothingEnabled=true;ctx.drawImage(off,G.x0,G.y0,G.x1-G.x0,G.y1-G.y0);
+ const uy=u=>G.y0+(L-u)/(2*L)*(G.y1-G.y0),xx=xi=>G.x0+xi/(4*Math.PI)*(G.x1-G.x0);
+ if($('sep').checked){const A=Math.hypot(S.Ar,S.Ai),ph=Math.atan2(S.Ai,S.Ar);if(A>1e-3){ctx.strokeStyle='rgba(255,255,255,.75)';ctx.setLineDash([4,4]);ctx.lineWidth=1.2;
+  for(const sg of [1,-1]){ctx.beginPath();for(let k=0;k<=200;k++){const xi=4*Math.PI*k/200,u=sg*Math.sqrt(Math.max(0,2*A*(1+Math.sin(xi+ph))));k?ctx.lineTo(xx(xi),uy(u)):ctx.moveTo(xx(xi),uy(u));}ctx.stroke();}ctx.setLineDash([]);}}
+ ctx.font=FONT;ctx.fillStyle=TX;ctx.textAlign='right';ctx.textBaseline='middle';
+ for(const u of [-15,-10,-5,0,5,10,15])ctx.fillText(u,G.x0-6,uy(u));
+ ctx.strokeStyle='#2a3147';ctx.lineWidth=1;ctx.strokeRect(G.px0,G.y0,G.px1-G.px0,G.y1-G.y0);
+ const fx=f=>G.px0+(f+L)/(2*L)*(G.px1-G.px0);
+ ctx.strokeStyle='#4b5470';ctx.setLineDash([3,3]);ctx.beginPath();ctx.moveTo(fx(-L),uy(-L));ctx.lineTo(fx(L),uy(L));ctx.stroke();ctx.setLineDash([]);
+ ctx.strokeStyle='#ffffff';ctx.lineWidth=1.5;ctx.beginPath();for(let j=0;j<NU;j++){const X=fx(prof[j]),Y=uy(U[j]);j?ctx.lineTo(X,Y):ctx.moveTo(X,Y);}ctx.stroke();}
+
+function drawSP(){const {ctx,W,H}=sp;if(!W)return;const x0=M.l,x1=W-M.r,y0=M.t,y1=H-M.b;ctx.clearRect(0,0,W,H);
+ const d=spImg.data;d.fill(0);let mx=1e-9;for(const s of spec)for(const v of s.c)if(v>mx)mx=v;
+ const n=spec.length,o0=MAXC-n;
+ for(let c=0;c<n;c++){const s=spec[c].c;for(let f=0;f<NF;f++){const C=inferno((Math.log10(s[f]/mx+1e-6)+3)/3);const p=4*((NF-1-f)*MAXC+o0+c);d[p]=C[0];d[p+1]=C[1];d[p+2]=C[2];d[p+3]=255;}}
+ spx.putImageData(spImg,0,0);ctx.imageSmoothingEnabled=true;ctx.drawImage(spOff,x0,y0,x1-x0,y1-y0);
+ ctx.font=FONT;ctx.fillStyle=TX;ctx.textAlign='center';ctx.textBaseline='top';
+ if(n>1){const t1=spec[n-1].t,dt=(spec[n-1].t-spec[0].t)/(n-1)||1.6,tL=t1-(MAXC-1)*dt;
+  const st=W<520?100:50;for(let t=Math.ceil(Math.max(0,tL)/st)*st;t<=t1;t+=st)ctx.fillText(t,x0+(t-tL)/(t1-tL)*(x1-x0),y1+5);}
+ else ctx.fillText('filling the first window…',(x0+x1)/2,(y0+y1)/2-6);
+ $('rF').textContent=n?peakF.toFixed(2):'–';}
+
+function drawAM(){const {ctx,W,H}=am;if(!W)return;const x0=M.l,x1=W-M.r,y0=M.t,y1=H-M.b;ctx.clearRect(0,0,W,H);
+ const yy=v=>y0+(AMHI-Math.max(AMLO,Math.min(AMHI,v)))/(AMHI-AMLO)*(y1-y0);
+ ctx.strokeStyle='#222a3d';ctx.lineWidth=1;for(const e of [-3,-2,-1,0,1,2]){ctx.beginPath();ctx.moveTo(x0,yy(e));ctx.lineTo(x1,yy(e));ctx.stroke();}
+ ctx.strokeStyle='#8d97b3';ctx.setLineDash([2,4]);ctx.beginPath();ctx.moveTo(x0,yy(Math.log10(10.24)));ctx.lineTo(x1,yy(Math.log10(10.24)));ctx.stroke();ctx.setLineDash([]);
+ if(amp.length<2)return;const t1=amp[amp.length-1][0],span=Math.max(60,Math.min(400,t1)),tL=t1-span;
+ ctx.strokeStyle='#ffb35c';ctx.lineWidth=1.6;ctx.beginPath();let st=false;
+ for(const [t,a] of amp){if(t<tL)continue;const X=x0+(t-tL)/span*(x1-x0),Y=yy(Math.log10(a+1e-9));st?ctx.lineTo(X,Y):(ctx.moveTo(X,Y),st=true);}ctx.stroke();
+ ctx.font=FONT;ctx.fillStyle=TX;ctx.textAlign='center';ctx.textBaseline='top';const s2=span>200?100:20;
+ for(let t=Math.ceil(tL/s2)*s2;t<=t1;t+=s2)ctx.fillText(Math.round(t),x0+(t-tL)/span*(x1-x0),y1+5);}
+
+/* ---------- tokamak cross-section ---------- */
+const KAP=1.6,DEL=.35,SHF=.08,MPOL=3,RWALL=1.13,RGAP=.5,GW=150,GH=230;
+function RZ(r,th){return [r*Math.cos(th+DEL*Math.sin(th))+SHF*(1-r*r),KAP*r*Math.sin(th)];}
+const tkR=new Float32Array(GW*GH).fill(-1),tkT=new Float32Array(GW*GH);
+const BX=[-1.2,1.2],BY=[-1.22*KAP,1.22*KAP];
+for(let a=0;a<=260;a++){const r=a/260;for(let b=0;b<1000;b++){const th=-Math.PI+2*Math.PI*b/1000,[R,Z]=RZ(r,th);
+ const i=Math.floor((R-BX[0])/(BX[1]-BX[0])*GW),j=Math.floor((BY[1]-Z)/(BY[1]-BY[0])*GH);if(i>=0&&i<GW&&j>=0&&j<GH){tkR[j*GW+i]=r;tkT[j*GW+i]=th;}}}
+const tkOff=document.createElement('canvas');tkOff.width=GW;tkOff.height=GH;const tkx=tkOff.getContext('2d'),tkImg=tkx.createImageData(GW,GH);
+function tkGeom(o){const s=Math.min((o.W-20)/(BX[1]-BX[0]+.5),(o.H-40)/(BY[1]-BY[0]));const cx=o.W/2+.18*s,cy=o.H/2+6;
+ return {s,cx,cy,P:(R,Z)=>[cx+R*s,cy-Z*s]};}
+const tk=setup('tk',o=>{const G=tkGeom(o);
+ lab(o,'in','\\(\\leftarrow\\) inboard',G.P(-RWALL-.06,0)[0],G.cy,1,.5);lab(o,'out','outboard \\(\\rightarrow\\)',G.P(RWALL+.06,0)[0],G.cy,0,.5);
+ lab(o,'q','\\(q=\\tfrac{m+1/2}{n}\\)',G.P(...RZ(RGAP,Math.PI/2))[0],G.P(...RZ(RGAP,Math.PI/2))[1]-6,.5,1);
+ lab(o,'coil','Mirnov coils',G.P(...RZ(1.27,.62*Math.PI))[0]-6,G.P(...RZ(1.27,.62*Math.PI))[1],1,.5);});
+let tkPhase=0,losses=0,lossLog=[],flashes=[];
+const ions=[];
+function newIon(res){const trapped=Math.random()<.45;return {res,trapped,r0:res?RGAP+(Math.random()-.5)*.18:.2+Math.random()*.6,dr:0,ph:Math.random()*6.283,w:.6+Math.random()*.8,tb:.5+Math.random()*.9};}
+function resetIons(){ions.length=0;for(let k=0;k<44;k++)ions.push(newIon(k<16));losses=0;lossLog=[];flashes=[];}
+function moveIons(dts,dtr){const wb2=Math.hypot(S.Ar,S.Ai);
+ for(let k=0;k<ions.length;k++){const p=ions[k];p.ph+=p.w*dtr*(p.trapped?1.3:1.6);
+  if(p.res&&dts>0){p.dr+=.06*Math.min(wb2,12)*Math.sqrt(dts)*gauss()*(.6+.4*Math.cos(p.ph));p.dr*=Math.exp(-.002*dts);}
+  const r=p.r0+p.dr;if(r>1.0){const th=p.trapped?p.tb*Math.sin(p.ph):p.ph;losses++;lossLog.push(S.t);flashes.push({th,life:1});ions[k]=newIon(true);}
+  else if(r<.05)p.dr=.05-p.r0;}
+ while(lossLog.length&&lossLog[0]<S.t-100)lossLog.shift();}
+function ionPos(p){const r=Math.max(.03,p.r0+p.dr);if(p.trapped){const th=p.tb*Math.sin(p.ph);return RZ(Math.min(1.05,r+.05*Math.cos(p.ph)),th);}return RZ(Math.min(1.05,r),p.ph);}
+function drawTK(dtr){const {ctx,W,H}=tk;if(!W)return;const G=tkGeom(tk),P=G.P;ctx.clearRect(0,0,W,H);
+ const wb=Math.sqrt(Math.hypot(S.Ar,S.Ai)),al=Math.min(1,.25+wb/1.4)*(wb>.05?1:wb/.05);tkPhase+=(1.1+.18*peakF)*dtr;
+ const d=tkImg.data,ph=tkPhase;
+ for(let k=0;k<GW*GH;k++){const r=tkR[k],p=4*k;if(r<0){d[p+3]=0;continue;}const th=tkT[k];
+  const env=Math.exp(-(((r-RGAP)/.17)**2)),v=env*Math.cos(th/2)*Math.cos((MPOL+.5)*th-ph)*al;
+  const base=[18,23,40],C=v>0?[79,227,181]:[143,108,255],x=Math.min(1,Math.abs(v)*2);
+  d[p]=base[0]+(C[0]-base[0])*x;d[p+1]=base[1]+(C[1]-base[1])*x;d[p+2]=base[2]+(C[2]-base[2])*x;d[p+3]=255;}
+ tkx.putImageData(tkImg,0,0);const [ix0,iy0]=P(BX[0],BY[1]),[ix1,iy1]=P(BX[1],BY[0]);
+ ctx.save();ctx.beginPath();for(let b=0;b<=200;b++){const [X,Y]=P(...RZ(1,2*Math.PI*b/200));b?ctx.lineTo(X,Y):ctx.moveTo(X,Y);}ctx.clip();
+ ctx.imageSmoothingEnabled=true;ctx.drawImage(tkOff,ix0,iy0,ix1-ix0,iy1-iy0);ctx.restore();
+ const ring=(r,st,lw,dash)=>{ctx.beginPath();for(let b=0;b<=200;b++){const [X,Y]=P(...RZ(r,2*Math.PI*b/200));b?ctx.lineTo(X,Y):ctx.moveTo(X,Y);}ctx.strokeStyle=st;ctx.lineWidth=lw;ctx.setLineDash(dash||[]);ctx.stroke();ctx.setLineDash([]);};
+ for(const r of [.2,.35,.65,.8])ring(r,'rgba(160,175,210,.18)',1);
+ ring(RGAP,'rgba(255,255,255,.55)',1.2,[5,5]);ring(1,'rgba(200,210,235,.6)',1.5);ring(RWALL,'#8a93ab',5);
+ // magnetic axis
+ const [mx,my]=P(...RZ(0,0));ctx.fillStyle='#fff';ctx.beginPath();ctx.arc(mx,my,2.5,0,7);ctx.fill();
+ // sample banana orbit
+ ctx.strokeStyle='rgba(255,122,46,.35)';ctx.lineWidth=1.2;ctx.setLineDash([3,3]);ctx.beginPath();
+ for(let b=0;b<=120;b++){const q=2*Math.PI*b/120,[X,Y]=P(...RZ(RGAP+.05*Math.cos(q),1.05*Math.sin(q)));b?ctx.lineTo(X,Y):ctx.moveTo(X,Y);}ctx.stroke();ctx.setLineDash([]);
+ // coils
+ for(let c=0;c<14;c++){const th=-Math.PI+2*Math.PI*(c+.5)/14,sg=Math.exp(-(((1-RGAP)/.17)**2))*Math.cos(th/2)*Math.cos((MPOL+.5)*th-ph)*al,gl=Math.min(1,Math.abs(sg)*25+(al>.02?.15:0));
+  const [X,Y]=P(...RZ(1.21,th));ctx.save();ctx.translate(X,Y);ctx.rotate(-th);ctx.fillStyle=`rgba(255,212,59,${.25+.75*gl})`;ctx.shadowColor='#ffd43b';ctx.shadowBlur=14*gl;ctx.fillRect(-3,-6,6,12);ctx.restore();}
+ // ions
+ for(const p of ions){const [X,Y]=P(...ionPos(p));ctx.fillStyle=p.res?'#ff7a2e':'#cfd6ea';ctx.beginPath();ctx.arc(X,Y,p.res?3.4:2.4,0,7);ctx.fill();}
+ // loss flashes
+ for(const f of flashes){const [X,Y]=P(...RZ(RWALL-.02,f.th));ctx.fillStyle=`rgba(255,59,59,${f.life})`;ctx.beginPath();ctx.arc(X,Y,4+10*(1-f.life),0,7);ctx.fill();f.life-=dtr*.8;}
+ flashes=flashes.filter(f=>f.life>0);
+ $('rLoss').textContent=losses;$('rRate').textContent=lossLog.length;}
+
+/* ---------- regime map ---------- */
+const RC={steady:['#1240e0','Steady'],periodic:['#2bb3a0','Periodic'],chaotic:['#ff7a2e','Chaotic / bursting'],damped:['#c9cfdc','Damped'],runaway:['#59607a','Beyond model window']};
+$('mapLg').innerHTML=Object.values(RC).map(([c,n])=>`<span><i style="background:${c}"></i>${n}</span>`).join('');
+const GDs=[...new Set(REGIME.map(r=>r.gd))].sort((a,b)=>a-b),NAs=[...new Set(REGIME.map(r=>r.na))].sort((a,b)=>a-b);
+const MG={l:46,r:10,t:8,b:40};
+function mapGeom(){const {W,H}=mp;const x0=MG.l,x1=W-MG.r,y0=MG.t,y1=H-MG.b;
+ const lgn=Math.log(NAs[0]),lgx=Math.log(NAs[NAs.length-1]),hn=(lgx-lgn)/(NAs.length-1)/2,hg=(GDs[1]-GDs[0])/2;
+ const gx=g=>x0+(g-(GDs[0]-hg))/((GDs[GDs.length-1]+hg)-(GDs[0]-hg))*(x1-x0);
+ const ny=n=>y1-(Math.log(n)-(lgn-hn))/((lgx+hn)-(lgn-hn))*(y1-y0);return {x0,x1,y0,y1,gx,ny,hg,hn};}
+const mp=setup('map',o=>{const G=mapGeom();lab(o,'xt','\\(\\gamma_d/\\gamma_L\\)',(G.x0+G.x1)/2,G.y1+20,.5,0,'ink');lab(o,'yt','\\(\\nu_a/\\gamma_L\\)',4,G.y0+2,0,0,'ink');});
+function drawMap(){const {ctx,W,H}=mp;if(!W)return;const G=mapGeom();ctx.clearRect(0,0,W,H);
+ for(const r of REGIME){const xa=G.gx(r.gd-G.hg),xb=G.gx(r.gd+G.hg),ya=G.ny(r.na*Math.exp(G.hn)),yb=G.ny(r.na*Math.exp(-G.hn));ctx.fillStyle=RC[r.cls][0];ctx.fillRect(xa,ya,xb-xa+.5,yb-ya+.5);}
+ const ink=getComputedStyle(document.body).color;ctx.font=FONT;ctx.fillStyle=ink;ctx.textAlign='center';ctx.textBaseline='top';
+ for(const g of [.2,.4,.6,.8,1])ctx.fillText(g.toFixed(1),G.gx(g),G.y1+4);
+ ctx.textAlign='right';ctx.textBaseline='middle';for(const n of [.05,.1,.2,.5,1,2])ctx.fillText(n,G.x0-4,G.ny(n));
+ const g=S.p.gd,n=S.p.na;if(n>=NAs[0]*.7&&n<=NAs[NAs.length-1]*1.3&&g<=1.0){ctx.beginPath();ctx.arc(G.gx(g),G.ny(n),7,0,7);ctx.lineWidth=3;ctx.strokeStyle='#fff';ctx.stroke();ctx.lineWidth=1.5;ctx.strokeStyle='#000';ctx.stroke();}}
+mp.c.addEventListener('click',e=>{const r=mp.c.getBoundingClientRect(),G=mapGeom(),x=e.clientX-r.left,y=e.clientY-r.top;
+ if(x<G.x0||x>G.x1||y<G.y0||y>G.y1)return;let best=null,bd=1e9;for(const q of REGIME){const dd=(G.gx(q.gd)-x)**2+(G.ny(q.na)-y)**2;if(dd<bd){bd=dd;best=q;}}
+ $('gd').value=best.gd;$('na').value=Math.min(1.5,best.na);$('nf').value=0;$('nd').value=0;readKnobs();S.p.na=best.na;$('naO').textContent=best.na.toFixed(2);
+ for(const b of $('presets').children)b.classList.remove('on');setDesc(`Map cell \\(\\gamma_d=${best.gd}\\), \\(\\nu_a=${best.na}\\): classified ${RC[best.cls][1].toLowerCase()}.`);reset();setRun(true);});
+
+/* ---------- loop ---------- */
+let lastMap=0,lastT=performance.now();
+function frame(now){const dtr=Math.min(.1,(now-lastT)/1000);lastT=now;let t0=S.t;
+ if(running){const n=+$('spd').value;for(let k=0;k<n;k++){const wb=Math.sqrt(Math.hypot(S.Ar,S.Ai));step(wb>3?.02:.04);
+   while(S.t>=nextS){sample();nextS+=DS;}
+   if(2*wb>.8*L||!isFinite(wb)){setRun(false);const w=$('warn');w.style.display='block';w.textContent='Stopped: the trapping width now exceeds the simulated velocity window. In this corner, BB theory puts saturation near \\(\\omega_b\\approx1.2\\,\\nu_a\\gamma_L/\\gamma_d\\), far above the collisionless level. Lower \\(\\nu_a\\) or raise \\(\\gamma_d\\), then restart.';tex(w);break;}}}
+ moveIons(S.t-t0,running?dtr:0);
+ drawPS();drawSP();drawAM();drawTK(running?dtr:0);
+ const wb=Math.sqrt(Math.hypot(S.Ar,S.Ai));$('rT').textContent=S.t.toFixed(0);$('rW').textContent=wb.toFixed(2);$('rG').textContent=(1-S.p.gd).toFixed(2);
+ if(now-lastMap>250){drawMap();lastMap=now;}
+ requestAnimationFrame(frame);}
+syncOut();preset('chirp');requestAnimationFrame(frame);
+}
+</script>
+</body>
+</html>
