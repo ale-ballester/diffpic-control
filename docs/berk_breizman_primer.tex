@@ -80,7 +80,10 @@ kinetic simulation but is new to tokamaks and fast ions. It aims at \emph{intuit
 physics is, which numbers matter, what a real machine (DIII-D) can measure and actuate, and how
 these pieces become a control problem that MPPI can solve. Equations are kept to the ones that
 carry an idea. The interactive page \file{docs/berk_breizman_explorer.html} runs the same 1D model
-in a browser; open it alongside Part~\ref{part:physics}.
+in a browser; open it alongside Part~\ref{part:physics}. The companion notes
+\file{docs/berk_breizman_from_vlasov.pdf} derive the model from the Vlasov equation step by step
+(dispersion relation, Landau rate, trapping, saturation, the cubic equation) and map it onto the
+normalised form used here.
 
 \textbf{Part~\ref{part:physics}}: fast ions, Alfv\'en eigenmodes and the BB model.
 \textbf{Part~\ref{part:machine}}: diagnostics, actuators and time scales in a DIII-D-like machine.
@@ -238,7 +241,8 @@ frequency that does not hit the continuum anywhere.
 \textbf{The toroidicity gap.} The torus couples neighbouring harmonics $m$ and $m{+}1$. Where
 their continua would cross, this coupling opens a band of frequencies that no continuum reaches:
 the \emph{gap}. A global mode at a frequency inside the gap escapes continuum damping.
-Figure~\ref{fig:cyltorus} shows the geometric cause, Fig.~\ref{fig:continuum} the result. The
+Figure~\ref{fig:cyltorus} shows the geometric cause, Fig.~\ref{fig:continuum} the result; the explorer
+(\texttt{docs/berk\_breizman\_explorer.html}) has interactive 3D versions of both. The
 argument has three steps.
 
 \begin{figure}[H]

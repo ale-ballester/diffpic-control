@@ -46,8 +46,10 @@ Everything runs from the repository root (`python src/<script>.py`, `bash src/jo
 - `docs/` — the guide (`diffpic_control.tex`, `make -C docs`), `run_log.md` (one entry
   per submitted job), `decisions.md` (design decisions), and, created when first needed,
   `runs/` (analysis write-ups), `briefs/`. Berk–Breizman work: `berk_breizman_primer.tex`
-  (background: physics, diagnostics, actuators, observers; built by the same `make`) and
-  `berk_breizman_explorer.html` (interactive 1D BB model the JAX solver is ported from).
+  (background: physics, diagnostics, actuators, observers; built by the same `make`),
+  `berk_breizman_from_vlasov.tex` (derivation notes: Vlasov–Poisson → Landau rate → trapping →
+  BB model → cubic equation, minimal simulation, map to the primer's normalised model; same
+  `make`) and `berk_breizman_explorer.html` (interactive 1D BB model the JAX solver is ported from).
 - `TODO.md` — pending items. Read it at the start of a session; when an item is done,
   remove it and record the outcome in `docs/decisions.md` or `docs/run_log.md`.
 - `archive/` — **not maintained, do not extend or import from `src/`**: the legacy

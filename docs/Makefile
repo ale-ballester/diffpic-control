@@ -1,7 +1,7 @@
-# Build the guide and the Berk–Breizman primer:   make -C docs   (needs TeX Live)
+# Build the guide, the Berk–Breizman primer and the derivation notes:   make -C docs   (needs TeX Live)
 # On Perlmutter, if `module load texlive` does not put pdflatex on PATH:
 #   export PATH=/global/common/software/nersc9/texlive/2024/bin/x86_64-linux:$PATH
-DOCS = diffpic_control berk_breizman_primer
+DOCS = diffpic_control berk_breizman_primer berk_breizman_from_vlasov
 
 all: $(addsuffix .pdf,$(DOCS))
 

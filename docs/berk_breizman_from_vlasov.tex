@@ -1,0 +1,623 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm,mathtools}
+\usepackage{bm}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\hypersetup{colorlinks=true,linkcolor=blue!50!black,urlcolor=blue!50!black}
+
+\newcommand{\dd}{\mathrm{d}}
+\newcommand{\ii}{\mathrm{i}}
+\newcommand{\pv}{\mathcal{P}}
+\newcommand{\Ehat}{\hat{E}}
+\newcommand{\Jhat}{\hat{J}}
+\newcommand{\wb}{\omega_b}
+\newcommand{\gL}{\gamma_L}
+\newcommand{\gd}{\gamma_d}
+\newcommand{\nueff}{\nu_{\mathrm{eff}}}
+\theoremstyle{remark}
+\newtheorem*{remark}{Remark}
+\newtheorem*{sanity}{Sanity check}
+
+\IfFileExists{version.tex}{\input{version.tex}}{\newcommand{\gitcommit}{unknown}\newcommand{\builddate}{\today}}
+
+\title{From the Vlasov Equation to the Berk--Breizman Model\\[4pt]
+\large A step-by-step derivation with every term defined}
+\author{diffpic-control, branch \texttt{berk-breizman}}
+\date{Commit \texttt{\gitcommit} \quad$\cdot$\quad built \builddate}
+
+\begin{document}
+\maketitle
+
+\tableofcontents
+
+\section*{How to use these notes}
+The literature on Berk--Breizman (BB) assumes a vocabulary (``mode'', ``wave'',
+``resonant particle'', ``energy exchange'') that is rarely defined. These notes build
+that vocabulary from the Vlasov equation in the simplest possible setting, then add
+the BB ingredients one at a time. Sections~\ref{sec:system}--\ref{sec:energy} are
+complete derivations and should be done with pen and paper.
+Section~\ref{sec:trapping} derives the nonlinear (trapped) orbits and quotes the
+collisionless saturation level.
+Section~\ref{sec:bb} sets up the BB model exactly. Section~\ref{sec:saturation}
+derives the steady saturation level by a power-balance argument, and
+Section~\ref{sec:cubic} sketches the derivation of the near-threshold ``cubic
+equation'' (the full algebra is long; the sketch shows where every factor comes from).
+Section~\ref{sec:sim} gives a minimal simulation you can write in an afternoon, and
+Section~\ref{sec:primer} maps the dimensional model onto the normalised one used in the
+primer (\texttt{docs/berk\_breizman\_primer.pdf}), the explorer
+(\texttt{docs/berk\_breizman\_explorer.html}) and the JAX solver.
+
+\paragraph{Setting.} One spatial dimension $x$, one velocity dimension $v$,
+electrostatic (no magnetic field), a single mobile species of charge $q$ and mass $m$
+(for electrons, $q=-e$) on a uniform neutralizing background of density $n_0$.
+Everything generalizes, but nothing essential is lost here.
+
+\begin{table}[h]
+\centering
+\begin{tabular}{@{}ll@{}}
+\toprule
+Term & Meaning in these notes\\
+\midrule
+Distribution $f(x,v,t)$ & phase-space density of particles\\
+Mode & one Fourier component $\propto e^{\ii(kx-\omega t)}$ of the perturbation\\
+Wave & a mode whose $(k,\omega)$ solves the dispersion relation $\varepsilon(k,\omega)=0$\\
+Phase velocity & $v_\phi=\omega/k$, the speed at which wave crests move\\
+Resonant particle & particle with $v\approx v_\phi$; it sees a nearly static field\\
+Landau rate $\gL$ & growth/damping rate from resonant particles, $\propto f_0'(v_\phi)$\\
+Bounce frequency $\wb$ & oscillation frequency of a particle trapped in the wave\\
+Extrinsic damping $\gd$ & wave energy loss to everything \emph{not} modeled kinetically\\
+Effective collision rate $\nueff$ & rate at which collisions re-randomize resonant particles\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+%=====================================================================
+\section{The system}\label{sec:system}
+%=====================================================================
+The Vlasov--Poisson system is
+\begin{align}
+\frac{\partial f}{\partial t} + v\frac{\partial f}{\partial x}
+ + \frac{q}{m}E\,\frac{\partial f}{\partial v} &= 0, \label{eq:vlasov}\\
+\frac{\partial E}{\partial x} &= \frac{q}{\varepsilon_0}\left(\int f\,\dd v - n_0\right).
+\label{eq:poisson}
+\end{align}
+Equation~\eqref{eq:vlasov} says $f$ is constant along particle trajectories
+$\dot x = v$, $\dot v = (q/m)E$. Equation~\eqref{eq:poisson} says the particles
+themselves produce $E$. The only two unknowns are $f$ and $E$.
+
+\begin{remark}[Vlasov--Amp\`ere]
+Taking $\partial_t$ of \eqref{eq:poisson} and using the continuity equation
+$\partial_t n + \partial_x(nu)=0$ (which follows from integrating \eqref{eq:vlasov}
+over $v$) gives
+$\varepsilon_0\,\partial_t E + J = \langle J\rangle$, with $J = q\int v f\,\dd v$
+and $\langle J\rangle$ its spatial average. So in 1D, Vlasov--Amp\`ere (what many PIC
+codes solve; \texttt{src/pic\_control.py} solves Poisson spectrally) and Vlasov--Poisson
+are equivalent if Gauss's law holds initially.
+The Amp\`ere form is the natural one for energy bookkeeping (Section~\ref{sec:energy}).
+\end{remark}
+
+%=====================================================================
+\section{Equilibrium and linearization}\label{sec:linear}
+%=====================================================================
+Any spatially uniform $f_0(v)$ with $\int f_0\,\dd v = n_0$ and $E=0$ is an exact
+solution: every term in \eqref{eq:vlasov} vanishes and the right side of
+\eqref{eq:poisson} is zero.
+
+Perturb: $f = f_0(v) + \delta f(x,v,t)$, with $E$ itself small. Keep only terms linear
+in small quantities. The product $E\,\partial_v\delta f$ is second order and is dropped:
+\begin{align}
+\frac{\partial\,\delta f}{\partial t} + v\frac{\partial\,\delta f}{\partial x}
+ &= -\frac{q}{m}E\,f_0'(v), \label{eq:linvlasov}\\
+\frac{\partial E}{\partial x} &= \frac{q}{\varepsilon_0}\int \delta f\,\dd v.
+\label{eq:linpoisson}
+\end{align}
+\begin{remark}
+Dropping $E\,\partial_v\delta f$ means: particles move on \emph{unperturbed}
+straight-line orbits $x(t)=x_0+vt$. Remember this; it is exactly the approximation
+that fails in Section~\ref{sec:trapping}.
+\end{remark}
+
+%=====================================================================
+\section{Modes and the dispersion relation}\label{sec:modes}
+%=====================================================================
+Equations \eqref{eq:linvlasov}--\eqref{eq:linpoisson} are linear with coefficients
+independent of $x$ and $t$. Hence they are diagonalized by Fourier transforms in both.
+A \textbf{mode} is a single Fourier component:
+\begin{equation}
+\delta f = \delta\hat f(v)\,e^{\ii(kx-\omega t)},\qquad
+E = \Ehat\,e^{\ii(kx-\omega t)}
+\end{equation}
+(physical fields are real parts). Substituting into \eqref{eq:linvlasov}:
+\begin{equation}
+\ii(kv-\omega)\,\delta\hat f = -\frac{q}{m}\Ehat f_0'
+\quad\Longrightarrow\quad
+\boxed{\;\delta\hat f(v) = -\ii\,\frac{q}{m}\,\frac{\Ehat\,f_0'(v)}{\omega-kv}\;}
+\label{eq:deltaf}
+\end{equation}
+Substituting into \eqref{eq:linpoisson}:
+\begin{equation}
+\ii k\Ehat = \frac{q}{\varepsilon_0}\int\delta\hat f\,\dd v
+ = -\ii\frac{q^2}{\varepsilon_0 m}\Ehat\int\frac{f_0'(v)}{\omega-kv}\,\dd v .
+\end{equation}
+Dividing by $\ii k$ and collecting terms, $\varepsilon(k,\omega)\,\Ehat = 0$ with
+\begin{equation}
+\boxed{\;\varepsilon(k,\omega) = 1 + \frac{q^2}{\varepsilon_0 m k}
+\int\frac{f_0'(v)}{\omega-kv}\,\dd v
+= 1 - \frac{\omega_p^2}{k^2}\int\frac{F_0'(v)}{v-\omega/k}\,\dd v\;}
+\label{eq:eps}
+\end{equation}
+where $\omega_p^2 = n_0q^2/(\varepsilon_0 m)$ and $F_0 = f_0/n_0$ is normalized to 1.
+$\varepsilon$ is the \textbf{dielectric function}. A nonzero field requires
+\begin{equation}
+\varepsilon(k,\omega)=0 . \label{eq:disp}
+\end{equation}
+This is the \textbf{dispersion relation}. For each $k$ it selects the allowed
+frequencies $\omega(k)$.
+
+\begin{sanity}[cold plasma]
+Integrate \eqref{eq:eps} by parts: $\int F_0'/(v-u)\,\dd v = \int F_0/(v-u)^2\,\dd v$.
+For $F_0=\delta(v)$ this is $1/u^2 = k^2/\omega^2$, so $\varepsilon = 1-\omega_p^2/\omega^2$
+and $\omega=\pm\omega_p$: the plasma oscillation. For a warm Maxwellian and
+$\omega/k\gg v_{th}$, expanding $1/(v-u)^2$ in powers of $v/u$ gives the Bohm--Gross
+relation $\omega^2\simeq\omega_p^2+3k^2v_{th}^2$.
+\end{sanity}
+
+\paragraph{What is the wave?} A solution $(k,\omega(k))$ of \eqref{eq:disp} is a
+\textbf{wave}: a self-sustaining oscillation in which particle density bunches
+($\int\delta f\,\dd v\neq 0$), the bunches create $E$ through \eqref{eq:linpoisson},
+and $E$ pushes the particles to create the next bunching through \eqref{eq:linvlasov}.
+It is a wave of the field \emph{and} the particles together. In this setting
+it is the Langmuir (electron plasma) wave. In a tokamak the analogous object is, for
+example, a shear Alfv\'en eigenmode; the logic below is identical.
+
+%=====================================================================
+\section{Resonant particles and Landau's rate}\label{sec:landau}
+%=====================================================================
+\subsection{The resonance}
+The integrand in \eqref{eq:eps} is singular at
+\begin{equation}
+v = v_\phi \equiv \omega/k ,
+\end{equation}
+the \textbf{phase velocity}. A particle with $v=v_\phi$ travels with the crests and
+sees a \emph{constant} field $E\propto e^{\ii(kx-\omega t)}=e^{\ii k(x_0+vt)-\ii\omega t}
+=e^{\ii kx_0}$, so it is accelerated coherently. A particle with $v\neq v_\phi$ sees a
+field oscillating at the Doppler-shifted frequency $\omega-kv$, and its velocity just
+wiggles with zero mean (at linear order). Particles with $|v-v_\phi|$ small are the
+\textbf{resonant particles}; they are the only ones that can exchange energy with the
+wave secularly.
+
+\subsection{How to handle the singularity}
+The singularity is resolved by causality. Solve the \emph{initial value problem}
+(Landau): Laplace-transform in time, which requires $\mathrm{Im}\,\omega$ large enough
+that all integrals converge. For $k>0$ this means $\mathrm{Im}(\omega/k)>0$, the pole
+lies just \emph{above} the real $v$ axis, and the Plemelj formula gives
+\begin{equation}
+\frac{1}{v-u-\ii 0} = \pv\frac{1}{v-u} + \ii\pi\,\delta(v-u),\qquad u=\omega/k .
+\end{equation}
+For $\mathrm{Im}\,\omega<0$ the result is defined by analytic continuation (the
+integration contour is deformed to pass below the pole), which yields the same
+formula to leading order. Therefore, for real $\omega$ with an infinitesimal positive
+imaginary part,
+\begin{equation}
+\varepsilon = \underbrace{1-\frac{\omega_p^2}{k^2}\,\pv\!\!\int\frac{F_0'}{v-u}\,\dd v}_{\varepsilon_r(\omega)}
+\;-\;\ii\pi\frac{\omega_p^2}{k^2}F_0'(u). \label{eq:epsri}
+\end{equation}
+
+\subsection{Weak growth or damping}
+Write $\omega=\omega_r+\ii\gamma$ with $|\gamma|\ll\omega_r$ and Taylor expand:
+\begin{equation}
+0=\varepsilon(\omega_r+\ii\gamma)\simeq \varepsilon_r(\omega_r)
++\ii\gamma\,\partial_\omega\varepsilon_r(\omega_r) + \ii\varepsilon_i(\omega_r),
+\qquad \varepsilon_i = -\pi\frac{\omega_p^2}{k^2}F_0'(\omega_r/k).
+\end{equation}
+Real and imaginary parts give
+\begin{equation}
+\varepsilon_r(\omega_r)=0,\qquad
+\boxed{\;\gamma = \frac{\pi\,\omega_p^2}{k^2}\,
+\frac{F_0'(\omega_r/k)}{\partial_\omega\varepsilon_r(\omega_r)}\;}
+\label{eq:gammaL}
+\end{equation}
+For the Langmuir wave $\varepsilon_r\simeq1-\omega_p^2/\omega^2$, so
+$\partial_\omega\varepsilon_r = 2/\omega_p$ and
+\begin{equation}
+\gamma \simeq \frac{\pi}{2}\,\omega_p\,\frac{\omega_p^2}{k^2}\,F_0'(v_\phi).
+\end{equation}
+\textbf{Key fact:} the sign of $\gamma$ is the sign of the slope of the distribution at
+the resonance. A Maxwellian has $F_0'<0$ everywhere for $v>0$: Landau damping. A
+bump on the tail has $F_0'>0$ on its rising side: instability.
+
+\subsection{Bulk plus energetic particles}
+In BB problems, $f_0=f_c+f_h$: a bulk (``core'') population $f_c$ with no particles at
+$v_\phi$, and a small energetic (``hot'') population $f_h$ that is resonant. Then
+$\varepsilon=\varepsilon_c+\varepsilon_h$ where $\varepsilon_c$ is real and
+$|\varepsilon_h|\ll1$. The bulk alone sets the frequency, $\varepsilon_c(\omega_0)=0$,
+and the energetic particles add a small rate:
+\begin{equation}
+\gL = \frac{\pi q^2}{\varepsilon_0 m k^2}\,
+\frac{f_h'(\omega_0/k)}{\partial_\omega\varepsilon_c(\omega_0)} .
+\label{eq:gLhot}
+\end{equation}
+This separation (bulk sets $\omega_0$, fast particles set $\gL$) is assumption~1 of BB.
+
+%=====================================================================
+\section{Energy exchange, derived}\label{sec:energy}
+%=====================================================================
+\subsection{The picture}
+Go to the wave frame. The wave is a static sinusoidal potential. A resonant particle
+slightly \emph{slower} than the wave is caught by the advancing potential hill and
+pushed forward: it gains energy, taken from the wave. A particle slightly
+\emph{faster} runs up the hill ahead of it and is slowed: it gives energy to the wave.
+The net flow depends on which group is more numerous, which is the sign of $f_0'$ at
+$v_\phi$. This is the content of \eqref{eq:gammaL}.
+
+\subsection{The calculation}
+Let $E=\mathrm{Re}[\Ehat e^{\ii(kx-\omega t)}]$ with real $\omega$ (switched on
+adiabatically, which supplies the $+\ii0$). The current amplitude is
+$\Jhat = q\int v\,\delta\hat f\,\dd v$. Using \eqref{eq:deltaf},
+\begin{equation}
+\Jhat\,\Ehat^* = -\ii\frac{q^2}{m}|\Ehat|^2\int\frac{v f_0'(v)}{\omega-kv+\ii0}\,\dd v .
+\end{equation}
+With $\frac{1}{\omega-kv+\ii0}=\pv\frac{1}{\omega-kv}-\frac{\ii\pi}{k}\delta(v-\omega/k)$
+($k>0$), the principal part contributes only to the imaginary part of $\Jhat\Ehat^*$
+(reactive, no net work), and the delta function gives the real part:
+\begin{equation}
+\langle JE\rangle = \tfrac12\mathrm{Re}(\Jhat\Ehat^*)
+= -\frac{\pi}{2}\frac{q^2}{m}\frac{\omega}{k^2}\,f_0'(\omega/k)\,|\Ehat|^2 .
+\label{eq:JE}
+\end{equation}
+$\langle JE\rangle$ is the power per unit length delivered by the field to the
+particles. It is nonzero \emph{only} because of resonant particles.
+
+\paragraph{Wave energy.} For a wave in a dispersive medium the energy density is
+\begin{equation}
+W = \frac{\varepsilon_0}{4}\,\omega\,\partial_\omega\varepsilon_r\,|\Ehat|^2,
+\label{eq:W}
+\end{equation}
+which includes the field energy and the coherent sloshing kinetic energy of the
+non-resonant particles. (For Langmuir waves $\omega\partial_\omega\varepsilon_r=2$,
+so $W=\tfrac{\varepsilon_0}{2}|\Ehat|^2$: half field, half sloshing energy.)
+
+\paragraph{Energy theorem.} Energy conservation gives $\dd W/\dd t = -\langle JE\rangle$.
+Since $W\propto|\Ehat|^2\propto e^{2\gamma t}$, $\dd W/\dd t = 2\gamma W$, and
+combining \eqref{eq:JE} and \eqref{eq:W}:
+\begin{equation}
+\gamma = \frac{\pi q^2}{\varepsilon_0 m k^2}\,\frac{f_0'(\omega/k)}{\partial_\omega\varepsilon_r},
+\end{equation}
+identical to \eqref{eq:gammaL} and \eqref{eq:gLhot}. So the Landau rate \emph{is}
+the statement ``resonant particles do net work on the wave.''
+
+%=====================================================================
+\section{Nonlinear orbits: trapping and flattening}\label{sec:trapping}
+%=====================================================================
+\subsection{The pendulum}
+Take a single wave $E = E_0\sin(kx-\omega_0 t)$ of fixed amplitude. A particle obeys
+$m\ddot x = qE_0\sin(kx-\omega_0 t)$. Define the wave-frame position and velocity
+\begin{equation}
+\xi = x - v_\phi t,\qquad u = \dot\xi = v - v_\phi,\qquad \theta = k\xi .
+\end{equation}
+Then
+\begin{equation}
+\ddot\theta = \frac{qkE_0}{m}\sin\theta \equiv \pm\,\wb^2\sin\theta,
+\qquad \boxed{\;\wb^2 = \frac{|q|kE_0}{m}\;}
+\end{equation}
+which is a pendulum. The conserved energy is
+$\mathcal{H}=\tfrac12\dot\theta^2 \pm \wb^2\cos\theta$ (sign set by $qE_0$).
+Particles with $|u|$ small oscillate in a potential well: they are \textbf{trapped}.
+The separatrix has maximum $|\dot\theta| = 2\wb$, so
+\begin{equation}
+|u| \le \frac{2\wb}{k}\quad\text{(trapped)},\qquad
+\Delta v_{\mathrm{trap}} = \frac{4\wb}{k}\quad\text{(full width)} .
+\end{equation}
+Deeply trapped particles oscillate at $\wb$, the \textbf{bounce frequency}. Note
+$\wb\propto\sqrt{E_0}$, so the energy $W\propto E_0^2\propto\wb^4$.
+
+\subsection{When does linear theory fail?}
+Linear theory used straight-line orbits (Section~\ref{sec:linear}). A trapped
+particle deviates from a straight line after about one bounce time $1/\wb$. For a
+wave growing at rate $\gamma$, linear theory is valid while
+\begin{equation}
+\gamma \gg \wb ,
+\end{equation}
+i.e., while the amplitude changes before particles complete an orbit. When
+$\wb\sim\gamma$, the dynamics become nonlinear.
+
+\subsection{Flattening}
+The bounce frequency depends on the orbit (anharmonic pendulum), so trapped particles
+on neighboring orbits dephase. After a few bounce times, $f$ inside the separatrix
+becomes a function of $\mathcal{H}$ only: it is \textbf{phase-mixed}. Averaged over
+$\theta$, $f$ is then flat in $v$ across the trapping region:
+\begin{equation}
+\frac{\partial \langle f\rangle_\theta}{\partial v}\Big|_{|v-v_\phi|<2\wb/k}\;\approx\;0 .
+\end{equation}
+By Section~\ref{sec:energy}, zero slope means zero net power. The wave turns off its
+own drive. Without collisions or damping, a single wave saturates at (classic
+result, e.g.\ quoted in BB)
+\begin{equation}
+\wb \approx 3.2\,\gL .
+\end{equation}
+
+%=====================================================================
+\section{The Berk--Breizman model}\label{sec:bb}
+%=====================================================================
+BB add three ingredients to Sections~\ref{sec:system}--\ref{sec:trapping}.
+
+\paragraph{(1) Single mode, frequency set by the bulk.}
+\begin{equation}
+E(x,t) = \mathrm{Re}\!\left[\Ehat(t)\,e^{\ii(kx-\omega_0 t)}\right],
+\end{equation}
+with $\omega_0$ fixed by $\varepsilon_c(\omega_0)=0$ and $\Ehat(t)$ slowly varying.
+Only the energetic population is treated kinetically.
+
+\paragraph{(2) Amplitude equation with extrinsic damping.}
+Write Amp\`ere's law with the bulk response, $\omega\to\omega_0+\ii\,\partial_t$
+acting on the slowly varying amplitude:
+\begin{equation}
+-\ii(\omega_0+\ii\partial_t)\,\varepsilon_0\!\left[\varepsilon_c(\omega_0)
++\ii\,\partial_\omega\varepsilon_c\,\partial_t\right]\Ehat + \Jhat_h = 0 .
+\end{equation}
+Using $\varepsilon_c(\omega_0)=0$ and keeping first order in $\partial_t$:
+\begin{equation}
+\boxed{\;\frac{\dd\Ehat}{\dd t} = -\frac{\Jhat_h(t)}{\varepsilon_0\,\omega_0\,\partial_\omega\varepsilon_c}
+\;-\;\gd\,\Ehat\;}
+\label{eq:amp}
+\end{equation}
+where the term $-\gd\Ehat$ is added by hand: it represents all losses not modeled
+kinetically (bulk Landau damping, radiation, continuum damping in a tokamak, ...).
+The hot current amplitude is the $k$-th Fourier component in the wave frame:
+\begin{equation}
+\Jhat_h(t) = \frac{2q}{L}\int_0^L\!\!\dd x\int\!\dd v\;v\,f_h(x,v,t)\,e^{-\ii(kx-\omega_0t)} .
+\label{eq:Jh}
+\end{equation}
+\begin{sanity}
+From \eqref{eq:amp}, $\dd|\Ehat|^2/\dd t = 2\mathrm{Re}(\Ehat^*\dot{\Ehat})$. With
+$W$ from \eqref{eq:W} this gives
+\[
+\frac{\dd W}{\dd t} = -\tfrac12\mathrm{Re}(\Ehat^*\Jhat_h) - 2\gd W
+= -\langle J_hE\rangle - 2\gd W:
+\]
+power from fast particles minus extrinsic loss.
+In the linear regime, Section~\ref{sec:energy} gives $\gamma=\gL-\gd$.
+\end{sanity}
+
+\paragraph{(3) Collisions / sources that restore the slope.}
+The energetic-particle kinetic equation becomes
+\begin{equation}
+\frac{\partial f_h}{\partial t} + v\frac{\partial f_h}{\partial x}
++ \frac{q}{m}E\,\frac{\partial f_h}{\partial v} = C[f_h],
+\label{eq:bbvlasov}
+\end{equation}
+with, e.g.,
+\begin{equation}
+C_{\mathrm{Krook}} = -\nu\,(f_h - F_h),\qquad
+C_{\mathrm{diff}} = D\,\frac{\partial^2 (f_h-F_h)}{\partial v^2}.
+\end{equation}
+Both drive $f_h$ back toward the original $F_h$ with its positive slope at $v_\phi$.
+A third operator, \textbf{drag} (slowing down on the bulk electrons),
+$C_{\mathrm{drag}} = \alpha\,\partial(f_h-F_h)/\partial v$ with $\alpha>0$ the
+deceleration, also restores the slope but is not symmetric in $v-v_\phi$: it breaks the
+symmetry between holes and clumps (Section~\ref{sec:saturation}) and can make the mode
+grow nonlinearly even when $\gL<\gd$ (Lilley, Breizman \& Sharapov 2009). The rest of
+these notes uses Krook and diffusion only; the primer and the solver include drag.
+
+\paragraph{The effective collision rate.} What matters is how fast collisions move a
+particle across the resonance layer. In time $\tau$, diffusion spreads velocities by
+$\delta v\sim\sqrt{D\tau}$; meanwhile a velocity difference $\delta v$ dephases the
+particle from the wave in time $\tau\sim1/(k\,\delta v)$. Setting these equal,
+$(1/k\tau)^2 = D\tau$, defines
+\begin{equation}
+\boxed{\;\nueff^3 = k^2 D\;}
+\end{equation}
+(up to an $O(1)$ convention). The same factor appears exactly in
+Section~\ref{sec:cubic}: a phase-space perturbation $\propto e^{\ii k(x-vt)}$
+evolving under $\partial_t g+v\partial_x g = D\partial_v^2 g$ decays as
+$\exp(-k^2D\,t^3/3)$. (Proof: with $g=G(t)e^{\ii k(x-vt)}$, the streaming terms cancel
+and $\partial_v^2\to(-\ii kt)^2$, so $\dot G = -k^2Dt^2G$.)
+
+\paragraph{Equations \eqref{eq:amp}--\eqref{eq:bbvlasov} are the BB model.}
+Its parameters: $\gL$, $\gd$, $\nueff$ (or $\nu$), and the net linear rate
+$\gamma=\gL-\gd$.
+
+%=====================================================================
+\section{Steady saturation by power balance}\label{sec:saturation}
+%=====================================================================
+Consider the regime $\wb\gg\nueff$ (the resonance region is mostly flattened) with
+diffusive collisions, in steady state.
+
+\paragraph{Power from the fast particles.} Inside the trapping region the slope is
+nearly zero, but diffusion keeps pushing particles \emph{across} it, because the
+slope outside is maintained. The particle flux through the region is
+$\Gamma\sim D\,f_h'$. Each particle crossing it moves up in velocity by
+$\Delta v\sim\wb/k$ at $v\approx v_\phi$, which costs (or releases) energy
+$m v_\phi\Delta v$, supplied by the wave. So
+\begin{equation}
+P_{\mathrm{NL}}\sim D\,f_h'\;m\,\frac{\omega_0}{k}\,\frac{\wb}{k} .
+\end{equation}
+
+\paragraph{Linear power at the same amplitude.}
+From \eqref{eq:JE}, $P_L\sim (q^2/m)(\omega_0/k^2)f_h'E_0^2$. Using $qE_0=m\wb^2/k$:
+\begin{equation}
+\frac{P_{\mathrm{NL}}}{P_L}\sim\frac{D m^2\wb}{q^2E_0^2}
+=\frac{D k^2}{\wb^3}=\left(\frac{\nueff}{\wb}\right)^{3}.
+\end{equation}
+
+\paragraph{Balance.} Steady state requires
+$P_{\mathrm{NL}} = 2\gd W$, i.e.
+$\gL(\nueff/\wb)^3 \sim \gd$:
+\begin{equation}
+\boxed{\;\wb\sim\nueff\left(\frac{\gL}{\gd}\right)^{1/3}\;}
+\end{equation}
+BB's exact calculation for diffusive collisions gives the prefactor $\approx1.2$.
+The Krook model gives a different exponent. The physics is the same:
+\emph{collisions set the saturation level}, not $\gL$ alone.
+
+\paragraph{Regimes.} As $\nueff/\gamma$ decreases, the steady state loses
+stability: periodic amplitude oscillation, then chaotic bursts, then, for
+$\nueff\ll\gamma$, an explosive near-threshold response that is resolved by the
+spontaneous formation of \textbf{hole--clump pairs}: phase-space structures (a
+depletion and an excess of trapped particles) that move up and down in velocity.
+Since the wave is carried by the trapped particles, its frequency follows them:
+\textbf{frequency chirping}, with $\delta\omega\approx0.44\,\gL(\gd t)^{1/2}$
+(Berk, Breizman \& Petviashvili 1997; check the prefactor against the paper).
+
+%=====================================================================
+\section{Near threshold: the cubic equation (derivation sketch)}\label{sec:cubic}
+%=====================================================================
+Near marginal stability, $0<\gamma=\gL-\gd\ll\gL$, the wave reaches only small
+amplitude before nonlinearity matters, so one can expand in the amplitude and keep
+the first nonlinear term. The steps:
+
+\begin{enumerate}[label=\textbf{Step \arabic*.}, leftmargin=*]
+\item \textbf{Harmonic expansion.} Write
+$f_h = F_h(v) + \sum_{n} f_n(v,t)\,e^{\ii n(kx-\omega_0t)}$
+($f_{n=0}$ is the change of the spatially averaged distribution, not the equilibrium
+$f_0$ of Section~\ref{sec:linear}) and expand each $f_n$ in powers of $\Ehat$. Only $f_{\pm1}$ enters $\Jhat_h$
+in \eqref{eq:Jh}.
+
+\item \textbf{First order with memory.} Solve \eqref{eq:bbvlasov} for $f_1$ along
+unperturbed orbits with a time-dependent amplitude (not a pure exponential):
+\begin{equation}
+f_1^{(1)}(v,t) = -\frac{q}{2m}F_h'(v)\int_0^\infty \!\dd\tau\;\Ehat(t-\tau)\,
+e^{-\ii(kv-\omega_0)\tau}\,e^{-k^2D\tau^3/3}.
+\end{equation}
+(Check: $\partial_t f_1 + \ii(kv-\omega_0)f_1 = -\tfrac{q}{2m}\Ehat F_h'$, the $e^{\ii(kx-\omega_0t)}$
+component of \eqref{eq:bbvlasov}, since $E=\tfrac12[\Ehat e^{\ii(kx-\omega_0t)}+\text{c.c.}]$.)
+The phase $e^{-\ii(kv-\omega_0)\tau}$ is the particle's memory of where it was relative
+to the wave; the last factor is the collisional decorrelation from
+Section~\ref{sec:bb}. For constant growth, integrating over $v$ reproduces $\gL$.
+
+\item \textbf{Second order.} The product of $E$ and $\partial_vf_1^{(1)}$ produces
+$f_0^{(2)}$ (slope modification, the start of flattening) and $f_2^{(2)}$.
+Each $\partial_v$ acting on a phase $e^{-\ii kv\tau}$ brings down a factor
+$-\ii k\tau$: this is the origin of the powers of $\tau$ in the kernel.
+
+\item \textbf{Third order.} $E\,\partial_v f_0^{(2)}$ and $E^*\partial_v f_2^{(2)}$
+give $f_1^{(3)}$. Integrating over $v$ near the resonance turns the oscillating
+phase factors into constraints between the time arguments, reducing a triple time
+integral to a double one. The collision factors combine into
+$\exp[-\nueff^3\tau^2(2\tau/3+\tau_1)]$.
+
+\item \textbf{Insert into \eqref{eq:amp}.} Normalize time to $\gamma^{-1}$, set
+$\hat\nu=\nueff/\gamma$, and absorb constants into the amplitude $A\propto\Ehat$.
+The result has the form (Berk, Breizman \& Pekker 1996)
+\begin{equation}
+\frac{\dd A}{\dd t} = A(t) - \frac12\int_0^{t/2}\!\!\dd\tau\,\tau^2
+\int_0^{t-2\tau}\!\!\dd\tau_1\,
+e^{-\hat\nu^3\tau^2(2\tau/3+\tau_1)}\,
+A(t-\tau)\,A(t-\tau-\tau_1)\,A^*(t-2\tau-\tau_1).
+\end{equation}
+Verify signs and normalization against the original paper before using it
+quantitatively.
+\end{enumerate}
+
+\paragraph{Reading the cubic equation.} The first term is linear growth at rate
+$\gamma$. The second is the leading nonlinear correction, and it is
+\emph{nonlocal in time}: the response now depends on the amplitude history over a
+window of order the time it takes resonant particles to dephase. For large
+$\hat\nu$ the window is short, the integral behaves like $-|A|^2A$, and you recover a
+steady saturation. For small $\hat\nu$ the memory is long, the cubic term can
+\emph{reinforce} growth, and the solution blows up in finite time. The explosion
+signals that the expansion has failed, and in full simulations it gives way to
+hole--clump formation and chirping (Section~\ref{sec:saturation}).
+
+%=====================================================================
+\section{A minimal simulation}\label{sec:sim}
+%=====================================================================
+This is the fastest way to build intuition. It is a single-wave particle model;
+no grid is needed.
+
+\paragraph{State.} $N$ markers $(x_j,v_j)$ with equal weights $w$ representing the
+energetic population, sampled from $F_h$ in a velocity window around $v_\phi$ with a
+constant positive slope. One complex amplitude $\Ehat$.
+
+\paragraph{Each time step $\Delta t$:}
+\begin{enumerate}[leftmargin=*]
+\item Field at particles: $E_j = \mathrm{Re}[\Ehat\,e^{\ii(kx_j-\omega_0t)}]$.
+\item Push: $v_j \mathrel{+}= (q/m)E_j\Delta t$, $\;x_j\mathrel{+}=v_j\Delta t$
+(leapfrog), periodic in $x\in[0,2\pi/k)$.
+\item Collisions:
+\emph{Krook}: with probability $\nu\Delta t$ replace $(x_j,v_j)$ by a fresh sample from
+$F_h$.
+\emph{Diffusion}: $v_j\mathrel{+}=\sqrt{2D\Delta t}\,\mathcal{N}(0,1)$, with
+reinjection at the velocity-window boundaries consistent with $F_h$.
+\item Current: $\Jhat_h = \frac{2q}{L}\sum_j w\,v_j\,e^{-\ii(kx_j-\omega_0 t)}$.
+\item Amplitude: advance \eqref{eq:amp}.
+\end{enumerate}
+
+\paragraph{Experiments.}
+(a) $\nu=\gd=0$: check $\wb\to\approx3.2\gL$ and look at the phase-space ``eye''.
+(b) Fix $\gd/\gL\approx0.9$ and sweep $\nueff/\gamma$ from large to small: watch steady
+$\to$ periodic $\to$ chaotic $\to$ chirping. Plot $|\Ehat(t)|$ and the
+spectrogram of $\Ehat(t)e^{-\ii\omega_0t}$.
+(c) In the steady regime with diffusive collisions, check
+$\wb\approx1.2\,\nueff(\gL/\gd)^{1/3}$.
+
+\paragraph{Connection to finite-grid instabilities.} The aliased terms in the
+numerical dispersion relation are resonances at $v=\omega/k_m$ with
+$k_m=k+2\pi m/\Delta x$. Everything in Sections~\ref{sec:landau}--\ref{sec:trapping}
+applies to them: they grow by the same resonant energy exchange and saturate by the
+same trapping.
+
+%=====================================================================
+\section{From these notes to the primer's normalised model}\label{sec:primer}
+%=====================================================================
+The primer, the explorer and the JAX solver write the BB model in normalised form,
+\begin{gather*}
+\partial_t f + u\,\partial_\xi f + \mathrm{Re}(A e^{\ii\xi})\,\partial_u f
+ = -\nu_a(f-F_0) + \nu_f^2\,\partial_u(f-F_0) + \nu_d^3\,\partial_u^2(f-F_0),\\
+\frac{\dd A}{\dd t} = -\frac{2}{\pi}\big\langle (f-F_0)e^{-\ii\xi}\big\rangle_{\xi,u} - \gd A,
+\qquad F_0=u,\qquad \wb^2=|A| .
+\end{gather*}
+It follows from Section~\ref{sec:bb} with time in units of $\gL^{-1}$ and:
+
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule
+Primer & These notes & Comment\\
+\midrule
+$\xi$ & $\theta=kx-\omega_0t$ & wave phase (Section~\ref{sec:trapping})\\
+$u$ & $k(v-v_\phi)/\gL$ & distance from resonance; $\delta\omega\approx u$\\
+$A$ & $(qk/m)\Ehat/\gL^2$ & so $\wb^2=|A|$ matches $\wb^2=|q|kE_0/m$\\
+$\nu_a$ & $\nu/\gL$ & Krook\\
+$\nu_d$ & $\nueff/\gL=(k^2D)^{1/3}/\gL$ & diffusion; hence the cube in $\nu_d^3$\\
+$\nu_f$ & $(k\alpha)^{1/2}/\gL$ & drag (Section~\ref{sec:bb})\\
+$F_0=u$, $2/\pi$ & $F_h'>0$, \eqref{eq:amp} & chosen so the linear rate is $\gL=1$\\
+\bottomrule
+\end{tabular}
+\end{center}
+The amplitude equation uses the density harmonic $\langle f e^{-\ii\xi}\rangle$ instead of the
+current \eqref{eq:Jh}: only resonant particles contribute secularly, and for them
+$v\approx v_\phi$, so $\Jhat_h\approx q v_\phi\times$(density harmonic). Check of the
+coupling: linearising with $f-F_0=\tfrac12[g\,e^{\ii\xi}+\text{c.c.}]$ gives
+$\dot g+\ii ug=-A$, so for $A\propto e^{\gamma t}$, $g=-A/(\gamma+\ii u)$ and, as
+$\gamma\to0^+$, $\int\dd u\,\tfrac12 g=-\tfrac{\pi}{2}A$; the factor $-2/\pi$ then gives
+$\dd A/\dd t=A$.
+
+The primer adds what these notes leave out: the tokamak meaning of each symbol ($u$ is a
+radial coordinate through $\Delta P_\varphi=(n/\omega)\Delta E$, $\gd$ is continuum and
+radiative damping), the measurements and actuators, and the control problem.
+
+%=====================================================================
+\section*{Further reading}
+%=====================================================================
+\begin{itemize}[leftmargin=*]
+\item Landau damping and the dielectric function: any plasma text, e.g.\
+D.~R.~Nicholson, \emph{Introduction to Plasma Theory}; P.~M.~Bellan,
+\emph{Fundamentals of Plasma Physics}.
+\item Trapping and flattening: T.~O'Neil, Phys.\ Fluids \textbf{8}, 2255 (1965).
+\item The BB model: H.~L.~Berk and B.~N.~Breizman, series of papers in Phys.\ Fluids B
+\textbf{2} (1990) on the saturation of a single mode driven by an energetic beam.
+\item The cubic equation: H.~L.~Berk, B.~N.~Breizman, M.~Pekker, Phys.\ Rev.\ Lett.\
+\textbf{76}, 1256 (1996).
+\item Drag near threshold: M.~K.~Lilley, B.~N.~Breizman, S.~E.~Sharapov, Phys.\ Rev.\
+Lett.\ \textbf{102}, 195003 (2009).
+\item Hole--clump pairs and chirping: H.~L.~Berk, B.~N.~Breizman, N.~V.~Petviashvili,
+Phys.\ Lett.\ A \textbf{234}, 213 (1997).
+\item Review: B.~N.~Breizman and S.~E.~Sharapov, ``Major minority: energetic particles
+in fusion plasmas,'' Plasma Phys.\ Control.\ Fusion \textbf{53}, 054001 (2011).
+\end{itemize}
+\noindent\emph{Bibliographic details are given from memory; verify them before citing.}
+
+\end{document}
