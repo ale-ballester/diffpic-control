@@ -14,7 +14,8 @@
    PICTURE live δf(ξ,u) heatmap, spectrogram, amplitude, and a poloidal cross-section where the TAE breathes with the simulation
    COLOUR white ground, ink #0b0b10, cobalt #1240e0 title strip; dark instrument panels; holes blue, clumps orange; mode field mint/violet
    TYPE Space Grotesk 600 + Inter, math in TeX (MathJax SVG)
-   LAYOUT strip title; console grid; controls; machine view beside its legend; regime map; context. Phone stacks */
+   GAP 3D cylinder and torus (hand-rolled canvas projection, painter's order), |B| along the field line, continuum with the gap
+   LAYOUT strip title; console grid; controls; machine view beside its legend; gap views and plots; regime map; context. Phone stacks */
 :root{color-scheme:light dark;--bg:light-dark(#ffffff,#0a0d18);--ink:light-dark(#0b0b10,#e9ecf5);--mut:light-dark(#4a5060,#a3aabb);--pale:light-dark(#eef2ff,#141a2e);--line:light-dark(#d5dae6,#262d44);--co:#1240e0;--co2:light-dark(#1240e0,#7d9bff);--panel:#0c0f17;--hole:#3d7bff;--clump:#ff7a2e}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
@@ -73,6 +74,16 @@ input[type=range]{width:100%;height:44px;accent-color:var(--co);background:trans
 .tkread div{border-top:2px solid var(--ink);padding-top:4px}
 .tkread b{display:block;font:600 24px "Space Grotesk",sans-serif;font-variant-numeric:tabular-nums}
 .tkread small{color:var(--mut);font-size:13px}
+.duo{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.duo figure{margin:0}
+.duo figcaption{font-size:13px;color:#9aa3bb;margin-top:6px;line-height:1.4}
+#cyFig,#toFig{height:clamp(260px,30vw,380px)}
+#cy,#to{cursor:grab;touch-action:pan-y}
+#cy:active,#to:active{cursor:grabbing}
+#blFig,#coFig{height:clamp(210px,22vw,260px)}
+.pane .lg{color:#9aa3bb}
+.lg i.ln{width:18px;height:2px;border-radius:0;vertical-align:4px}
+.steps{padding-left:1.3em;margin:14px 0 0}.steps li{margin-bottom:8px}
 .cols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(20px,4vw,56px)}
 .sec h2{font-size:clamp(24px,3vw,32px);margin-bottom:12px;text-wrap:balance}
 .sec p{margin:0 0 12px;max-width:68ch}
@@ -85,7 +96,7 @@ ul{padding-left:1.2em;margin:0 0 12px}li{margin-bottom:6px;max-width:68ch}
 a{color:var(--co2)}
 .refs{font-size:14px;color:var(--mut)}
 @media(max-width:860px){.console,.ctl,.cols{grid-template-columns:minmax(0,1fr)}}
-@media(max-width:600px){.sl{grid-template-columns:7.6em minmax(0,1fr) 3.2em}table{font-size:13px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:8px}.stack td{border:0;padding:2px 0;white-space:normal}.stack td::before{content:attr(data-l);display:block;font-size:12px;color:var(--mut)}}
+@media(max-width:600px){.duo{grid-template-columns:minmax(0,1fr)}.sl{grid-template-columns:7.6em minmax(0,1fr) 3.2em}table{font-size:13px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:8px}.stack td{border:0;padding:2px 0;white-space:normal}.stack td::before{content:attr(data-l);display:block;font-size:12px;color:var(--mut)}}
 </style>
 </head>
 <body>
@@ -147,7 +158,7 @@ a{color:var(--co2)}
   <div class="box">
     <h3>What the machine view shows</h3>
     <ul class="keys">
-      <li><span class="sw" style="background:linear-gradient(90deg,#8f6cff,#0f1424,#4fe3b5)"></span><span><b>Mode field.</b> A toroidal Alfvén eigenmode made of two coupled poloidal harmonics, \(\tilde B_r \propto \mathrm{Re}\!\left[A\,e^{-i\omega t}\right]\left(e^{im\theta}+e^{i(m+1)\theta}\right)\) with \(m=3\). It sits in the continuum gap at \(q=(m+\tfrac12)/n\) and balloons on the outboard side. Brightness follows \(\omega_b\) from the simulation.</span></li>
+      <li><span class="sw" style="background:linear-gradient(90deg,#8f6cff,#0f1424,#4fe3b5)"></span><span><b>Mode field.</b> A toroidal Alfvén eigenmode made of two coupled poloidal harmonics, \(\tilde B_r \propto \mathrm{Re}\!\left[A\,e^{-i\omega t}\right]\left(e^{im\theta}+e^{i(m+1)\theta}\right)\) with \(m=3\). It sits in the <a href="#gap">continuum gap</a> at \(q=(m+\tfrac12)/n\) and balloons on the outboard side. Brightness follows \(\omega_b\) from the simulation.</span></li>
       <li><span class="sw" style="background:#ff7a2e;border-radius:50%"></span><span><b>Resonant fast ions.</b> These satisfy \(\omega = n\,\omega_\varphi - p\,\omega_\theta\), so they are the particles near \(u=0\) in the phase-space plot. The mode kicks them radially; with large \(\omega_b\) they random-walk outward.</span></li>
       <li><span class="sw" style="background:#cfd6ea;border-radius:50%"></span><span><b>Non-resonant fast ions</b> on passing and banana orbits. They see the wave but average it out.</span></li>
       <li><span class="sw" style="background:#ffd43b"></span><span><b>Mirnov coils</b> on the wall measure \(\partial_t \tilde B\), so they record \(A(t)\) and nothing else. Their glow is the local signal.</span></li>
@@ -158,6 +169,53 @@ a{color:var(--co2)}
       <div><small>Loss rate</small><b id="rRate">0</b><small>per \(100/\gamma_L\)</small></div>
     </div>
     <p class="note">Mode structure, orbits and losses are illustrative. Only the amplitude, phase and frequency come from the 1D simulation. The radial kick scales as \(\omega_b^2\sqrt{\Delta t}\).</p>
+  </div>
+</section>
+
+<section class="ctl" id="gap">
+  <div class="pane">
+    <h3>Where the gap comes from: cylinder and torus <span>drag to rotate; the same field line in both</span></h3>
+    <div class="duo">
+      <figure><div class="fig" id="cyFig"><canvas id="cy" tabindex="0" aria-label="3D periodic cylinder with a field line; drag or use the arrow keys to rotate"></canvas></div>
+        <figcaption>Periodic cylinder of length \(2\pi R_0\), ends joined (drawn shortened). \(|B|\) is the same at every \(\theta\).</figcaption></figure>
+      <figure><div class="fig" id="toFig"><canvas id="to" tabindex="0" aria-label="3D torus with a field line; drag or use the arrow keys to rotate"></canvas></div>
+        <figcaption>Torus. \(B\propto 1/R\) is strong inboard and weak outboard, so the field line passes through strong and weak field once per poloidal turn.</figcaption></figure>
+    </div>
+    <div class="lg" id="gapLg"></div>
+  </div>
+  <div class="box">
+    <h3>The toroidicity gap, step by step</h3>
+    <div class="presets" id="gapView">
+      <button data-v="absB" class="on">Colour by \(|B|\)</button>
+      <button data-v="A">Standing wave A</button>
+      <button data-v="B">Standing wave B</button>
+    </div>
+    <div class="sl"><label for="eps">Inverse aspect \(\epsilon=r/R_0\)</label><input type="range" id="eps" min="0.05" max="0.4" step="0.01" value="0.25"><output id="epsO">0.25</output></div>
+    <div class="run" style="margin-top:4px"><button id="gapPlay" class="on" aria-pressed="true">Pause</button><button id="gapReset">Reset view</button></div>
+    <div class="read">
+      <div><small>Gap width</small><b id="gW">0</b><small>\(\Delta\omega\,R_0/v_A\)</small></div>
+      <div><small>Wave A, torus</small><b id="gA">0</b><small>\(\omega R_0/v_A\)</small></div>
+      <div><small>Wave B, torus</small><b id="gB">0</b><small>\(\omega R_0/v_A\)</small></div>
+    </div>
+    <ol class="steps">
+      <li><b>Cylinder: the continua cross.</b> \(|B|\) does not depend on \(\theta\), so the harmonics \(m=1\) and \(m=2\) are independent waves. On the surface drawn here, where \(q=3/2\), both have \(\omega R_0/v_A=\tfrac13\) and opposite \(k_\parallel\): the dashed X in the continuum. Any mix of the two oscillates at that frequency.</li>
+      <li><b>Torus: \(1/R\) couples \(m\) and \(m+1\).</b> \(B\approx B_0(1-\epsilon\cos\theta)\), and \(\cos\theta\,e^{im\theta}=\tfrac12\bigl(e^{i(m+1)\theta}+e^{i(m-1)\theta}\bigr)\). The field line sees \(|B|\) vary with period \(L=2\pi qR_0\), one poloidal turn.</li>
+      <li><b>An avoided crossing.</b> At the crossing the wavelength along \(\mathbf B\) is \(2L\): the Bragg condition. Wave A, \(e^{im\theta}+e^{i(m+1)\theta}\), has its energy where \(B\) is weak and drops to \(\omega_0-\delta\). Wave B, \(e^{im\theta}-e^{i(m+1)\theta}\), sits where \(B\) is strong and rises to \(\omega_0+\delta\), since \(v_A\propto B\). Between them lies the gap, of width \(\propto\epsilon\), and the TAE lives in it.</li>
+    </ol>
+    <p class="note">The surfaces are the \(q=3/2\) flux surface, \(n=1\). The geometry, \(|B|\propto 1/R\) and the standing waves are exact for this model. The gap width uses the primer's coupled-oscillator model, half-width \(\delta=0.24\,\epsilon\,v_A/R_0\), and is illustrative. In the wave views, the cylinder oscillates at \(\omega_0\) and the torus at the wave's own frequency, so the two drift out of phase.</p>
+  </div>
+</section>
+
+<section class="ctl" id="gap2">
+  <div class="pane">
+    <h3>\(|B|\) seen along the field line <span>the yellow bead in both views</span></h3>
+    <div class="fig" id="blFig"><canvas id="bl"></canvas></div>
+    <div class="lg"><span><i class="ln" style="background:repeating-linear-gradient(90deg,#8d97b3 0 4px,transparent 4px 7px)"></i>cylinder</span><span><i class="ln" style="background:#7d9bff"></i>torus</span><span><i style="background:rgba(79,227,181,.35)"></i>energy of the selected standing wave</span><span><i style="background:#ffd43b;border-radius:50%"></i>bead</span></div>
+  </div>
+  <div class="pane">
+    <h3>Shear Alfvén continuum <span>\(n=1\), \(m=1,2\), \(q=1+2r^2\)</span></h3>
+    <div class="fig" id="coFig"><canvas id="co"></canvas></div>
+    <div class="lg"><span><i class="ln" style="background:repeating-linear-gradient(90deg,#8d97b3 0 4px,transparent 4px 7px)"></i>cylinder: \(m=1\) and \(m=2\) cross</span><span><i class="ln" style="background:#3fd0b8"></i>torus: two branches</span><span><i style="background:rgba(125,155,255,.3)"></i>gap: no continuum</span><span><i class="ln" style="background:#7d9bff;height:4px"></i>TAE</span><span><i style="background:#fff;border-radius:50%"></i>waves A, B at \(r/a=0.5\)</span></div>
   </div>
 </section>
 
@@ -422,6 +480,119 @@ mp.c.addEventListener('click',e=>{const r=mp.c.getBoundingClientRect(),G=mapGeom
  $('gd').value=best.gd;$('na').value=Math.min(1.5,best.na);$('nf').value=0;$('nd').value=0;readKnobs();S.p.na=best.na;$('naO').textContent=best.na.toFixed(2);
  for(const b of $('presets').children)b.classList.remove('on');setDesc(`Map cell \\(\\gamma_d=${best.gd}\\), \\(\\nu_a=${best.na}\\): classified ${RC[best.cls][1].toLowerCase()}.`);reset();setRun(true);});
 
+/* ---------- toroidicity gap: cylinder vs torus (primer, Sec. 4) ---------- */
+// The drawn surface is the q=3/2 surface, where the n=1 continua of m=1 and m=2 cross
+// (r/a=0.5, omega R0/vA=1/3). Field line: theta = TH0 + phi/q, closed after 3 toroidal turns.
+// TH0 places it where both standing waves are non-zero (along it, 1.5 theta - phi = 1.5 TH0).
+const GQ=1.5,GW0=1/3,TH0=Math.PI/6,LC=6,TWOPI=2*Math.PI,NTH=36;
+const GAP={eps:.25,view:'absB',yaw:-.6,pitch:.55,t:0,s:0,run:true,vis:!('IntersectionObserver' in window)};
+const gapDelta=e=>.24*e; // coupling half-width; reproduces the primer's continuum figure at eps=0.25 (illustrative)
+function gapCont(r,e){const q=1+2*r*r,c1=Math.abs(1-1/q),c2=Math.abs(1-2/q),m=(c1+c2)/2,h=Math.hypot((c1-c2)/2,gapDelta(e));return [c1,c2,m-h,m+h];}
+// the gap: frequencies above the lower branch and below the upper branch at every radius
+function gapBand(e){let lo=0,hi=9;for(let k=1;k<=400;k++){const c=gapCont(k/400,e);lo=Math.max(lo,c[2]);hi=Math.min(hi,c[3]);}return [lo,hi];}
+// standing waves A = Re[(e^{i th}+e^{2i th}) e^{-i ph}]/2, B = Re[(e^{i th}-e^{2i th}) e^{-i ph}]/2
+function waveField(v,th,ph){return v==='A'?Math.cos(th/2)*Math.cos(1.5*th-ph):Math.sin(th/2)*Math.sin(1.5*th-ph);}
+function waveOmega(v,tor){return tor?GW0+(v==='A'?-1:1)*gapDelta(GAP.eps):GW0;}
+// point and outward normal on the surface; k scales the minor radius (1 = the surface itself)
+function gapSurf(tor,e){return tor
+ ?(th,ph,k=1)=>{const c=Math.cos(th),R=1+k*e*c;return [[R*Math.cos(ph),R*Math.sin(ph),k*e*Math.sin(th)],[c*Math.cos(ph),c*Math.sin(ph),Math.sin(th)]];}
+ :(th,ph,k=1)=>[[(ph/TWOPI-.5)*LC,k*Math.cos(th),k*Math.sin(th)],[0,Math.cos(th),Math.sin(th)]];}
+// orthographic camera: yaw about the vertical, then pitch; returns [right, up, towards viewer]
+function gapCam(){const cy=Math.cos(GAP.yaw),sy=Math.sin(GAP.yaw),cpi=Math.cos(GAP.pitch),spi=Math.sin(GAP.pitch);
+ return v=>{const x1=v[0]*cy-v[1]*sy,y1=v[0]*sy+v[1]*cy;return [x1,y1*spi+v[2]*cpi,-y1*cpi+v[2]*spi];};}
+const GL=[-.45,.6,.66],WEAK=[205,219,255],STRONG=[28,70,225],GBASE=[70,80,110],MINT=[79,227,181],VIOLET=[143,108,255],CAPC=[190,200,228];
+const mixc=(a,b,x)=>[a[0]+(b[0]-a[0])*x,a[1]+(b[1]-a[1])*x,a[2]+(b[2]-a[2])*x];
+const rgb=(c,s)=>`rgb(${c[0]*s|0},${c[1]*s|0},${c[2]*s|0})`;
+const lit=n=>.58+.42*Math.max(0,n[0]*GL[0]+n[1]*GL[1]+n[2]*GL[2]);
+function surfColour(tor,th,ph,osc){
+ if(GAP.view==='absB'){const B=tor?1/(1+GAP.eps*Math.cos(th)):1;return mixc(WEAK,STRONG,Math.max(0,Math.min(1,.5+(B-1)/.7)));}
+ const v=waveField(GAP.view,th,ph)*osc;return mixc(GBASE,v>0?MINT:VIOLET,Math.min(1,Math.abs(v)*1.2));}
+// Painter's algorithm: front-facing quads, field-line segments, caps and the bead, sorted by depth.
+// Line segments get a depth bias so they win against the quad they lie on, not against real occluders.
+function drawGap3D(o,tor){const {ctx,W,H}=o;if(!W)return;ctx.clearRect(0,0,W,H);
+ const e=GAP.eps,f=gapSurf(tor,e),rot=gapCam(),ext=tor?1+e:Math.hypot(LC/2,1),sc=.47*Math.min(W,H)/ext;
+ const P=v=>{const r=rot(v);return [W/2+sc*r[0],H/2-sc*r[1],r[2]];};
+ const NPH=tor?96:24,pts=[],items=[],osc=Math.cos(waveOmega(GAP.view,tor)*GAP.t);
+ for(let i=0;i<=NTH;i++)for(let j=0;j<=NPH;j++)pts.push(P(f(-Math.PI+TWOPI*i/NTH,TWOPI*j/NPH)[0]));
+ for(let i=0;i<NTH;i++)for(let j=0;j<NPH;j++){const th=-Math.PI+TWOPI*(i+.5)/NTH,ph=TWOPI*(j+.5)/NPH,[c,n]=f(th,ph),rn=rot(n);if(rn[2]<=0)continue;
+  const k=i*(NPH+1)+j;items.push({d:rot(c)[2],q:[pts[k],pts[k+1],pts[k+NPH+2],pts[k+NPH+1]],c:rgb(surfColour(tor,th,ph,osc),lit(rn))});}
+ if(!tor)for(const sg of [-1,1]){const rn=rot([sg,0,0]);if(rn[2]>0)items.push({d:1e9,cap:sg,c:rgb(CAPC,lit(rn))});}
+ const bias=tor?.3*e+.04:.3,NS=360;
+ for(let k=0;k<NS;k++){const pa=3*TWOPI*k/NS,pb=3*TWOPI*(k+1)/NS,pm=(pa+pb)/2,b0=tor?0:TWOPI*Math.floor(pm/TWOPI);
+  const m=f(TH0+pm/GQ,pm-b0,1.015);if(rot(m[1])[2]<.04)continue;
+  items.push({d:rot(m[0])[2]+bias,l:[P(f(TH0+pa/GQ,pa-b0,1.015)[0]),P(f(TH0+pb/GQ,pb-b0,1.015)[0])]});}
+ const sb=GAP.s%(3*TWOPI),b0=tor?0:TWOPI*Math.floor(sb/TWOPI),bd=f(TH0+sb/GQ,sb-b0,1.03),front=rot(bd[1])[2]>0;
+ items.push({d:rot(bd[0])[2]+(front?bias:0),bead:P(bd[0])});
+ items.sort((p,q)=>p.d-q.d);
+ ctx.lineJoin='round';
+ for(const it of items){
+  if(it.q){const q=it.q;ctx.beginPath();ctx.moveTo(q[0][0],q[0][1]);for(let a=1;a<4;a++)ctx.lineTo(q[a][0],q[a][1]);ctx.closePath();
+   ctx.fillStyle=ctx.strokeStyle=it.c;ctx.lineWidth=.7;ctx.fill();ctx.stroke();}
+  else if(it.l){const [a,b]=it.l;ctx.beginPath();ctx.moveTo(a[0],a[1]);ctx.lineTo(b[0],b[1]);
+   ctx.strokeStyle='rgba(255,255,255,.55)';ctx.lineWidth=3.4;ctx.stroke();ctx.strokeStyle='#0b0e18';ctx.lineWidth=1.6;ctx.stroke();}
+  else if(it.cap){const x=it.cap*LC/2,ring=r=>{ctx.beginPath();for(let a=0;a<=72;a++){const [X,Y]=P([x,r*Math.cos(TWOPI*a/72),r*Math.sin(TWOPI*a/72)]);a?ctx.lineTo(X,Y):ctx.moveTo(X,Y);}};
+   ring(1);ctx.fillStyle=it.c;ctx.fill();ctx.strokeStyle='#4b5470';ctx.lineWidth=1;ctx.stroke();
+   ctx.strokeStyle='rgba(75,84,112,.6)';for(const r of [.35,.7]){ring(r);ctx.stroke();}}
+  else{const [X,Y]=it.bead;ctx.beginPath();ctx.arc(X,Y,5,0,7);ctx.fillStyle='#ffd43b';ctx.fill();ctx.strokeStyle='#0b0e18';ctx.lineWidth=1.5;ctx.stroke();}}}
+// |B| along the field line, in units of one poloidal turn L = 2 pi q R0
+const GM2={l:46,r:12,t:30,b:24},BLY=[.6,1.75];
+const bl=setup('bl',o=>{const x0=GM2.l,x1=o.W-GM2.r,y1=o.H-GM2.b,X=l=>x0+l/4*(x1-x0);
+ ['0','\\(L\\)','\\(2L\\)','\\(3L\\)','\\(4L\\)'].forEach((s,k)=>lab(o,'x'+k,s,X(k),y1+5,.5,0));
+ lab(o,'yt','\\(|B|/B_0\\)',4,4,0,0);lab(o,'br','wavelength \\(2L\\) at the crossing',X(3),GM2.t-13,.5,1);});
+function drawBL(){const {ctx,W,H}=bl;if(!W)return;const x0=GM2.l,x1=W-GM2.r,y0=GM2.t,y1=H-GM2.b,e=GAP.eps;ctx.clearRect(0,0,W,H);
+ const X=l=>x0+l/4*(x1-x0),Y=b=>y1-(b-BLY[0])/(BLY[1]-BLY[0])*(y1-y0),thl=l=>TH0+TWOPI*l;
+ ctx.font=FONT;ctx.fillStyle=TX;ctx.textAlign='right';ctx.textBaseline='middle';ctx.lineWidth=1;ctx.strokeStyle='#222a3d';
+ for(const b of [.8,1,1.2,1.4,1.6]){ctx.beginPath();ctx.moveTo(x0,Y(b));ctx.lineTo(x1,Y(b));ctx.stroke();ctx.fillText(b.toFixed(1),x0-6,Y(b));}
+ for(let k=0;k<=4;k++){ctx.beginPath();ctx.moveTo(X(k),y0);ctx.lineTo(X(k),y1);ctx.stroke();}
+ if(GAP.view!=='absB'){ctx.fillStyle='rgba(79,227,181,.18)';ctx.beginPath();ctx.moveTo(X(0),y1);   // time-averaged wave energy, scaled to the plot height
+  for(let k=0;k<=400;k++){const l=4*k/400,th=thl(l),en=GAP.view==='A'?Math.cos(th/2)**2:Math.sin(th/2)**2;ctx.lineTo(X(l),y1-en*(y1-y0));}ctx.lineTo(X(4),y1);ctx.fill();}
+ ctx.strokeStyle='#8d97b3';ctx.lineWidth=1.5;ctx.setLineDash([4,3]);ctx.beginPath();ctx.moveTo(x0,Y(1));ctx.lineTo(x1,Y(1));ctx.stroke();ctx.setLineDash([]);
+ ctx.strokeStyle='#7d9bff';ctx.lineWidth=2;ctx.beginPath();for(let k=0;k<=400;k++){const l=4*k/400,Yb=Y(1/(1+e*Math.cos(thl(l))));k?ctx.lineTo(X(l),Yb):ctx.moveTo(X(l),Yb);}ctx.stroke();
+ ctx.strokeStyle='#9aa3bb';ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(X(2),y0-4);ctx.lineTo(X(2),y0-10);ctx.lineTo(X(4),y0-10);ctx.lineTo(X(4),y0-4);ctx.stroke();
+ const lb=(GAP.s/(TWOPI*GQ))%4,Bb=1/(1+e*Math.cos(thl(lb)));
+ ctx.strokeStyle='rgba(255,212,59,.45)';ctx.beginPath();ctx.moveTo(X(lb),y0);ctx.lineTo(X(lb),y1);ctx.stroke();
+ ctx.fillStyle='#ffd43b';for(const b of [1,Bb]){ctx.beginPath();ctx.arc(X(lb),Y(b),4,0,7);ctx.fill();}}
+// shear Alfven continuum, as in the primer: dashed cylinder, solid torus branches, shaded gap
+const GM3={l:40,r:12,t:10,b:24},COY=1.05;
+function coGeom(o){const x0=GM3.l,x1=o.W-GM3.r,y0=GM3.t,y1=o.H-GM3.b;return {x0,x1,y0,y1,X:r=>x0+r*(x1-x0),Y:w=>y1-w/COY*(y1-y0)};}
+const co=setup('co',o=>{const G=coGeom(o);lab(o,'x5','0.5',G.X(.5),G.y1+5,.5,0);lab(o,'x1','1',G.X(1),G.y1+5,.5,0);lab(o,'xt','\\(r/a\\)',G.x1,G.y1-4,1,1);
+ [[0,'0'],[1/3,'\\(\\tfrac13\\)'],[1,'1']].forEach(([w,s],k)=>lab(o,'y'+k,s,G.x0-6,G.Y(w),1,.5));lab(o,'yt','\\(\\omega R_0/v_A\\)',G.X(.5),G.y0,.5,0);});
+function drawCO(){const {ctx,W,H}=co;if(!W)return;const {x0,x1,y0,y1,X,Y}=coGeom(co),e=GAP.eps,[blo,bhi]=gapBand(e),d=gapDelta(e);ctx.clearRect(0,0,W,H);
+ if(bhi>blo){ctx.fillStyle='rgba(125,155,255,.2)';ctx.fillRect(x0,Y(bhi),x1-x0,Y(blo)-Y(bhi));}
+ ctx.strokeStyle='#4b5470';ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(x0,y0);ctx.lineTo(x0,y1);ctx.lineTo(x1,y1);ctx.stroke();
+ ctx.setLineDash([2,4]);ctx.beginPath();ctx.moveTo(X(.5),y1);ctx.lineTo(X(.5),Y(GW0-d));ctx.stroke();ctx.setLineDash([]);
+ const curve=(idx,col,lw,dash)=>{ctx.strokeStyle=col;ctx.lineWidth=lw;ctx.setLineDash(dash);ctx.beginPath();
+  for(let k=0;k<=200;k++){const r=.02+.98*k/200,w=gapCont(r,e)[idx];k?ctx.lineTo(X(r),Y(w)):ctx.moveTo(X(r),Y(w));}ctx.stroke();ctx.setLineDash([]);};
+ curve(2,'#3fd0b8',2,[]);curve(3,'#3fd0b8',2,[]);curve(0,'#8d97b3',1.2,[5,4]);curve(1,'#8d97b3',1.2,[5,4]);
+ ctx.font=FONT;ctx.textBaseline='middle';
+ if(bhi-blo>.004){ctx.strokeStyle='#7d9bff';ctx.lineWidth=4;ctx.beginPath();ctx.moveTo(X(.3),Y(GW0));ctx.lineTo(X(.75),Y(GW0));ctx.stroke();
+  ctx.fillStyle='#b9c8ff';ctx.textAlign='left';ctx.fillText('TAE',X(.77),Y(GW0));ctx.textAlign='right';ctx.fillText('gap',X(.27),Y(GW0));}
+ for(const [v,w] of [['A',GW0-d],['B',GW0+d]]){ctx.fillStyle='#fff';ctx.beginPath();ctx.arc(X(.5),Y(w),4,0,7);ctx.fill();
+  if(GAP.view===v){ctx.strokeStyle='#ffd43b';ctx.lineWidth=2;ctx.beginPath();ctx.arc(X(.5),Y(w),7.5,0,7);ctx.stroke();}
+  ctx.fillStyle='#dfe4f2';ctx.textAlign='right';ctx.fillText(v,X(.5)-10,Y(w)+(v==='A'?6:-6));}
+ $('gW').textContent=Math.max(0,bhi-blo).toFixed(3);$('gA').textContent=(GW0-d).toFixed(3);$('gB').textContent=(GW0+d).toFixed(3);}
+const cyo=setup('cy'),too=setup('to');
+function gapLegend(){const el=$('gapLg');
+ el.innerHTML=GAP.view==='absB'
+  ?`<span><i style="width:48px;background:linear-gradient(90deg,rgb(${WEAK}),rgb(${STRONG}))"></i>weak to strong |B|</span><span><i class="ln" style="background:#0b0e18;outline:1px solid #ccd"></i>field line, q = 3/2</span><span><i style="background:#ffd43b;border-radius:50%"></i>bead moving along it</span>`
+  :`<span><i style="background:rgb(${MINT})"></i>wave field +</span><span><i style="background:rgb(${VIOLET})"></i>wave field −</span><span>standing wave ${GAP.view}: ${GAP.view==='A'?'energy where |B| is weak':'energy where |B| is strong'}</span>`;}
+function drawGap(dtr){if(GAP.run){GAP.t+=dtr*TWOPI*.5/GW0;GAP.s=(GAP.s+.9*dtr)%(6*TWOPI);}   // cylinder waves at 0.5 Hz; bead 0.9 rad/s toroidally
+ drawGap3D(cyo,false);drawGap3D(too,true);drawBL();drawCO();}
+$('gapView').addEventListener('click',ev=>{const b=ev.target.closest('button');if(!b)return;GAP.view=b.dataset.v;
+ for(const c of $('gapView').children)c.classList.toggle('on',c===b);gapLegend();});
+$('eps').addEventListener('input',()=>{GAP.eps=+$('eps').value;$('epsO').textContent=GAP.eps.toFixed(2);});
+$('gapPlay').addEventListener('click',()=>{GAP.run=!GAP.run;const b=$('gapPlay');b.textContent=GAP.run?'Pause':'Play';b.classList.toggle('on',GAP.run);b.setAttribute('aria-pressed',GAP.run);});
+$('gapReset').addEventListener('click',()=>{GAP.yaw=-.6;GAP.pitch=.55;});
+const turn=(dy,dp)=>{GAP.yaw+=dy;GAP.pitch=Math.max(-1.45,Math.min(1.45,GAP.pitch+dp));};
+for(const o of [cyo,too]){let drag=null;const c=o.c;   // one shared camera: dragging either view turns both
+ c.addEventListener('pointerdown',ev=>{drag=[ev.clientX,ev.clientY];c.setPointerCapture(ev.pointerId);});
+ c.addEventListener('pointermove',ev=>{if(!drag)return;turn((ev.clientX-drag[0])*.01,(ev.clientY-drag[1])*.01);drag=[ev.clientX,ev.clientY];});
+ for(const t of ['pointerup','pointercancel'])c.addEventListener(t,()=>{drag=null;});
+ c.addEventListener('keydown',ev=>{const k={ArrowLeft:[-.1,0],ArrowRight:[.1,0],ArrowUp:[0,-.1],ArrowDown:[0,.1]}[ev.key];if(k){turn(...k);ev.preventDefault();}});}
+if(!GAP.vis){const seen=new Set(),io=new IntersectionObserver(es=>{for(const x of es)x.isIntersecting?seen.add(x.target):seen.delete(x.target);GAP.vis=seen.size>0;});
+ io.observe($('gap'));io.observe($('gap2'));}
+gapLegend();
+
 /* ---------- loop ---------- */
 let lastMap=0,lastT=performance.now();
 function frame(now){const dtr=Math.min(.1,(now-lastT)/1000);lastT=now;let t0=S.t;
@@ -429,7 +600,7 @@ function frame(now){const dtr=Math.min(.1,(now-lastT)/1000);lastT=now;let t0=S.t
    while(S.t>=nextS){sample();nextS+=DS;}
    if(2*wb>.8*L||!isFinite(wb)){setRun(false);const w=$('warn');w.style.display='block';w.textContent='Stopped: the trapping width now exceeds the simulated velocity window. In this corner, BB theory puts saturation near \\(\\omega_b\\approx1.2\\,\\nu_a\\gamma_L/\\gamma_d\\), far above the collisionless level. Lower \\(\\nu_a\\) or raise \\(\\gamma_d\\), then restart.';tex(w);break;}}}
  moveIons(S.t-t0,running?dtr:0);
- drawPS();drawSP();drawAM();drawTK(running?dtr:0);
+ drawPS();drawSP();drawAM();drawTK(running?dtr:0);if(GAP.vis)drawGap(dtr);
  const wb=Math.sqrt(Math.hypot(S.Ar,S.Ai));$('rT').textContent=S.t.toFixed(0);$('rW').textContent=wb.toFixed(2);$('rG').textContent=(1-S.p.gd).toFixed(2);
  if(now-lastMap>250){drawMap();lastMap=now;}
  requestAnimationFrame(frame);}

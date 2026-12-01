@@ -75,3 +75,29 @@ the model). Making the taper the default now (would change every untapered resul
 a decision on the width; to settle in the regime scan). Lagrange interpolation and a
 diffusion floor as in the explorer (not needed for stability; they add damping).
 `jnp.fft` for the ξ-streaming (XLA CPU FFT rejects the array layouts of this step).
+
+## 2026-11-30 — Explorer: 3D cylinder/torus views of the toroidicity gap, hand-rolled on canvas
+
+**What.** `docs/berk_breizman_explorer.html` gained a section after the machine view: a
+periodic cylinder and a torus (the q = 3/2 surface, n = 1) with one shared, draggable
+camera, a field line and a bead moving along it; colour by |B| or by the two standing
+waves A = e^{imθ}+e^{i(m+1)θ} (energy at weak B) and B = e^{imθ}−e^{i(m+1)θ} (energy at
+strong B); |B| along the field line; and the continuum with the gap, all driven by one
+ε = r/R₀ slider. It is the interactive version of primer Figs. 2 and 3; the gap model is
+the primer's coupled-oscillator formula, half-width 0.24 ε (illustrative, matches the
+primer figure at ε = 0.25).
+
+**Why.** The gap is the reason the BB model can assume a fixed ω₀, and it is easier to see
+than to read: the Bragg picture (wavelength 2L at the crossing, |B| period L, A and B
+locked to weak and strong field) only clicks when the bead, the |B| trace and the
+standing-wave energy move together.
+
+**Alternatives rejected.**
+- *three.js (or another WebGL library)*: the page is self-contained with no script
+  dependency besides MathJax; ~3k shaded quads in painter's order on canvas 2D run at
+  frame rate, and match the primer's TikZ construction (front faces, depth-sorted, the
+  field line with a small depth bias).
+- *Plotly 3D surfaces*: heavy, and its styling would clash with the instrument panels.
+- *Animating the frequency splitting visually only*: the drift between cylinder (ω₀) and
+  torus (ω₀ ∓ δ) is shown, but the numbers are also read out, since an 18 % rate
+  difference is hard to judge by eye.
